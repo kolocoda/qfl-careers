@@ -1,0 +1,23 @@
+# Careers redesign · 15 December 2026
+
+The applicant moves from seeing an engineer inspect a circuit board to finding a role on that team. Keep navigation, opening counts and compensation as live text. Lead with a three-image, user-controlled gallery and a direct route to listings. Give the work and hiring process their own sections. Maintain the distinction between vacancies and proposed POS campaigns.
+
+The current interface uses system fallbacks for all three named fonts, a generic CPU mark and dense rounded panels. Load Geist and Geist Mono locally. Use the supplied artwork on graphite backgrounds with orange action and focus states. Reserve colour in the staff workspace for actionable states. Give the CV a readable text view with an expanded mode that receives only data the existing permission checks supply.
+
+Reveal headlines by line. Move the gallery indicator with the image, keep all navigation stationary, and respect reduced motion. Check wide screens, small phones, search and tabs, role and form navigation, permissions and candidate review with isolated synthetic records. Run the acceptance suite, type check and production build.
+
+## Image sources
+
+The supplied QFL PNGs are optimised in public/brand. The three illustrative factory scenes below were created with built-in ImageGen. They do not document actual staff or facilities.
+
+### public/images/inspection.webp
+
+Generate a single expansive ultrawide landscape 2.3:1 editorial photograph, full bleed, no text or graphics. Exceptional cinematic industrial photography for a premium Nigerian electronics engineering careers campaign. A close, intimate candid profile of a handsome Black Nigerian male electronics engineer around 32, short tightly curled hair, neat short beard and clear wraparound transparent safety glasses, dark graphite work shirt. On the far RIGHT of the frame he leans forward, brow intent, looking slightly down and left, studying the detailed components on a dark emerald printed circuit board, held close to eye level between black nitrile-gloved fingertips. The focal point is the light on his glasses and eyes at x=78%, y=40%, with the small sharply detailed PCB near x=64%, y=59%. His handsome face fills most of the right third, cropped into the right edge. Silver cyan reflections, warm orange rim light on skin and soft amber scattered bokeh of distant factory lights, subtle cool white strip lighting overhead, graphite blue-black deep shadows, authentic skin texture, rich contrast, very shallow depth of field, beautiful film still. Left 48 percent of the photograph is entirely soft-focus dim machinery, atmospheric deep charcoal negative space with sparse amber and steel bokeh. Real premium commercial photography, no artificial HUD or graphic overlay, no text or logos, no split screen. Wide landscape image.
+
+### public/images/placement.webp
+
+Ultrawide 2.3:1 single landscape photograph for an elite electronics manufacturing campaign. Full-bleed cinematic industrial macro, low angle along a populated dark green PCB inside a real industrial SMT pick-and-place machine. Incredibly detailed silver steel placement heads, gold metallic tips, one black microchip in focus and glinting copper traces, repetitive precision engineering, emphasis on the RIGHT two thirds of the image. Foreground lens blur, dark charcoal industrial shadows, cool silver-blue reflections and sparing warm orange practical indicator light bokeh. Background falls away into moody darkness on the LEFT. Dramatic, perfectly lit editorial photography shot with an anamorphic macro lens, no synthetic graphics, no text or logos, no collage, no people.
+
+### public/images/lighting.webp
+
+Ultra-wide 2.3:1 cinematic editorial landscape photograph of a Nigerian electronics factory, a Black Nigerian woman electronics technician with braids tied back, clear protective safety glasses and a charcoal work coat standing at an optical testing station. Candid waist up side profile on the RIGHT, reflected light from a large orderly receding array of glowing warm white LED light bulbs aligned in rows on a test rack, she is looking carefully at them. The rows run from lower left towards right. Layered composition with blurred dark machinery foreground on left, warm amber glow with deep steel gray shadows, black and silver industrial surfaces, cool white factory strip lights receding into bokeh overhead. A premium cinematic recruitment campaign still with subtle film grain, rich contrast, natural human skin tones and natural documentary texture. Single authentic photo, no overlays, no text or logos, no collage.

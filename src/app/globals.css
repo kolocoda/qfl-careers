@@ -1,0 +1,73 @@
+@import "tailwindcss" source("..");
+@import "./careers.css";
+@import "./workspace.css";
+
+@font-face {
+  font-family: Geist;
+  src: url("./fonts/geist-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./fonts/geist-mono-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: Geist, "Helvetica Neue", Arial, sans-serif;
+  --font-display: var(--font-sans);
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --color-slate-50: #f6f7f7;
+  --color-slate-100: #edeff0;
+  --color-slate-200: #dfe2e4;
+  --color-slate-300: #c6cbd0;
+  --color-slate-400: #82888f;
+  --color-slate-500: #62696f;
+  --color-slate-600: #50575e;
+  --color-slate-700: #383e45;
+  --color-slate-800: #23282d;
+  --color-slate-900: #14171a;
+  --color-orange-500: #fe641b;
+  --color-orange-600: #c43e00;
+  --color-orange-700: #aa3500;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
+}
+
+:root {
+  --ink: #101214;
+  --flare: #ff651f;
+  --rule: #d9dcde;
+  --ease: cubic-bezier(.22,.72,.22,1);
+}
+
+@layer base {
+  html { scroll-behavior: smooth; -webkit-font-smoothing: antialiased; }
+  body { font-family: var(--font-sans); }
+  h1,h2,h3,h4 { letter-spacing: -.032em; text-wrap: pretty; }
+  :is(a,button,input,select,textarea,summary) {
+    transition: color .2s, background-color .2s, border-color .2s, box-shadow .2s, transform .2s;
+  }
+  :is(button,select,summary):not(:disabled) { cursor: pointer; }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  :focus-visible { outline: 3px solid #eb591a; outline-offset: 4px; }
+  :is(input,select,textarea) { min-width: 0; accent-color: #c43e00; }
+  :is(input,textarea)::placeholder { color: #70767b; }
+  ::selection { background: #ffcaad; color: #101214; }
+  @media (max-width: 640px) {
+    :is(input,select,textarea):not([type=checkbox],[type=radio]) { font-size: 16px !important; }
+  }
+}
+.safe-area-bottom { padding-bottom: max(.875rem,env(safe-area-inset-bottom)); }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

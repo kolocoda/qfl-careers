@@ -1,0 +1,10 @@
+node_modules/
+.next/
+.local-data/
+.env
+.env.local
+.env.*.local
+coverage/
+.DS_Store
+*.log
+
