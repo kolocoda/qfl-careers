@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CvPdfPreview } from "./CvPdfPreview";
+import { sanitizeExternalHref } from "@/lib/security/url-safety";
 import {
   ArrowLeft,
   Maximize2,
@@ -214,6 +215,19 @@ function formatAnswerValue(val: string | number | string[]): string {
   return String(val);
 }
 
+function maskEmailAddress(email: string): string {
+  const [local, domain] = email.split("@");
+  if (!domain) return "••••";
+  const prefix = (local || "").slice(0, 2);
+  return `${prefix}•••@${domain}`;
+}
+
+function maskPhoneNumber(phone: string): string {
+  const clean = phone.trim();
+  if (clean.length <= 4) return "••••";
+  return `${clean.slice(0, 4)}••••${clean.slice(-2)}`;
+}
+
 export function ApplicationDetailClient({
   initialDetail,
   canDecide,
@@ -229,6 +243,7 @@ export function ApplicationDetailClient({
   const reader = useRef<HTMLDialogElement>(null);
   const [readerMode, setReaderMode] = useState<"pdf" | "text" | null>(null);
   const [detail, setDetail] = useState<DetailPayload>(initialDetail);
+  const [contactRevealed, setContactRevealed] = useState(false);
   const [banner, setBanner] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -294,7 +309,13 @@ export function ApplicationDetailClient({
   };
 
   const latestEval = detail.evaluations[0] ?? null;
-  const links = detail.application.links || {};
+  const rawLinks = detail.application.links || {};
+  const links = {
+    linkedin: sanitizeExternalHref(rawLinks.linkedin),
+    github: sanitizeExternalHref(rawLinks.github),
+    portfolio: sanitizeExternalHref(rawLinks.portfolio),
+    other: sanitizeExternalHref(rawLinks.other),
+  };
   const avail = detail.application.availability || {};
   const cv = detail.document;
   const downloadUrl = cv?.canDownload ? `/api/v1/admin/documents/${cv.id}/download` : null;
@@ -371,15 +392,43 @@ export function ApplicationDetailClient({
         <div className="xl:col-span-6 space-y-6">
           {/* Contact, Availability & Links */}
           <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-            <h2 className="text-base font-bold text-slate-900">Candidate profile</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">Candidate profile</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!contactRevealed) {
+                    setContactRevealed(true);
+                    void fetch(`/api/v1/admin/applications/${detail.application.id}`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "reveal_contact" }),
+                    }).catch(() => {});
+                  } else {
+                    setContactRevealed(false);
+                  }
+                }}
+                className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                {contactRevealed ? "Mask contact" : "Reveal contact (audited)"}
+              </button>
+            </div>
             <dl className="grid sm:grid-cols-2 gap-3 text-sm">
               <div>
                 <dt className="text-xs font-semibold uppercase text-slate-500">Email</dt>
-                <dd className="text-slate-900 break-all">{detail.application.contactSnapshot.email}</dd>
+                <dd className="text-slate-900 break-all">
+                  {contactRevealed
+                    ? detail.application.contactSnapshot.email
+                    : maskEmailAddress(detail.application.contactSnapshot.email)}
+                </dd>
               </div>
               <div>
                 <dt className="text-xs font-semibold uppercase text-slate-500">Phone</dt>
-                <dd className="text-slate-900">{detail.application.contactSnapshot.phone}</dd>
+                <dd className="text-slate-900">
+                  {contactRevealed
+                    ? detail.application.contactSnapshot.phone
+                    : maskPhoneNumber(detail.application.contactSnapshot.phone)}
+                </dd>
               </div>
               <div>
                 <dt className="text-xs font-semibold uppercase text-slate-500">Location</dt>
@@ -427,7 +476,7 @@ export function ApplicationDetailClient({
                   <a
                     href={links.linkedin}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="rounded-lg border border-slate-200 px-2.5 py-1 font-medium text-teal-800 hover:bg-teal-50"
                   >
                     LinkedIn ↗
@@ -437,7 +486,7 @@ export function ApplicationDetailClient({
                   <a
                     href={links.github}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="rounded-lg border border-slate-200 px-2.5 py-1 font-medium text-teal-800 hover:bg-teal-50"
                   >
                     GitHub ↗
@@ -447,7 +496,7 @@ export function ApplicationDetailClient({
                   <a
                     href={links.portfolio}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="rounded-lg border border-slate-200 px-2.5 py-1 font-medium text-teal-800 hover:bg-teal-50"
                   >
                     Portfolio ↗
@@ -457,7 +506,7 @@ export function ApplicationDetailClient({
                   <a
                     href={links.other}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="rounded-lg border border-slate-200 px-2.5 py-1 font-medium text-teal-800 hover:bg-teal-50"
                   >
                     Profile Link ↗

@@ -18,6 +18,7 @@ import { PublicFooter } from "@/components/PublicFooter";
 import { ShareRoleButtons } from "@/components/ShareRoleButtons";
 import { getPublicPostingBySlug } from "@/services/jobs-service";
 import { formatWatDateTime, getAppOrigin } from "@/lib/env";
+import { safeJsonLdStringify, sanitizeInternalReturnPath } from "@/lib/security/url-safety";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,8 +54,11 @@ export default async function JobDetailPage({
 }) {
   const { slug } = await params;
   const sp = await searchParams;
-  const returnTo =
-    typeof sp.returnTo === "string" && sp.returnTo.startsWith("/jobs") ? sp.returnTo : "/jobs";
+  const returnTo = sanitizeInternalReturnPath(
+    typeof sp.returnTo === "string" ? sp.returnTo : null,
+    ["/jobs"],
+    "/jobs"
+  );
 
   const posting = await getPublicPostingBySlug(slug);
   if (!posting) {
@@ -121,7 +125,7 @@ export default async function JobDetailPage({
       {jobPostingJsonLd && (
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jobPostingJsonLd) }}
+          dangerouslySetInnerHTML={{ __html: safeJsonLdStringify(jobPostingJsonLd) }}
         />
       )}
 
@@ -382,7 +386,7 @@ export default async function JobDetailPage({
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <h2 className="text-sm font-bold text-slate-900">Application process</h2>
               <p className="mt-2 text-xs text-slate-700 leading-relaxed">
-                Takes under 5 minutes. Attach your PDF or DOCX CV (up to 5 MB), provide a short note and answer {posting.questions.length} role-specific question{posting.questions.length === 1 ? "" : "s"}. No candidate account required.
+                Takes under 5 minutes. Attach your PDF CV (up to 5 MB), provide a short note and answer {posting.questions.length} role-specific question{posting.questions.length === 1 ? "" : "s"}. No candidate account required.
               </p>
               {c.approvedTimeline && !isInterest && (
                 <p className="mt-2 text-xs text-slate-600">{c.approvedTimeline}</p>

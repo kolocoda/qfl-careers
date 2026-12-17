@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import JSZip from "jszip";
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb, resetTestDatabase } from "@/db/client";
 import {
@@ -68,34 +67,6 @@ import { getPrivateObject } from "@/lib/storage";
 import { QFL_CATALOGUE_64 } from "@/data/qfl-catalogue-64";
 import type { StaffSession } from "@/lib/auth";
 import robots from "@/app/robots";
-
-async function buildValidDocx(text: string): Promise<Buffer> {
-  const zip = new JSZip();
-  zip.file(
-    "[Content_Types].xml",
-    `<?xml version="1.0" encoding="UTF-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>`
-  );
-  zip.file(
-    "_rels/.rels",
-    `<?xml version="1.0" encoding="UTF-8"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>`
-  );
-  zip.file(
-    "word/document.xml",
-    `<?xml version="1.0" encoding="UTF-8"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body>
-</w:document>`
-  );
-  return zip.generateAsync({ type: "nodebuffer" });
-}
 
 async function seedStaff(): Promise<{
   admin: StaffSession;
@@ -339,7 +310,7 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     expect(serialised).not.toContain("BUD-QFL-010");
   });
 
-  it("A05: Valid PDF & DOCX pass scan; >5MB, disguised fake file, and EICAR are blocked", async () => {
+  it("A05: Only valid PDF passes scan; DOCX, >5MB, disguised fake file, and EICAR are blocked", async () => {
     const { admin } = await seedStaff();
     await importCatalogueProfiles({ actorId: admin.userId, actorRole: admin.role });
     const created = await publishRole("QFL-010", admin, { slug: "qfl-010-a05" });
@@ -372,18 +343,29 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
       })
     ).rejects.toMatchObject({ status: 415 });
 
-    // Valid DOCX passes
-    const docxBuf = await buildValidDocx(
+    // DOCX is explicitly rejected (PDF-only policy) -> 415
+    await expect(
+      uploadAttemptDocument({
+        attemptId: att.attemptId,
+        attemptToken: att.attemptToken,
+        buffer: Buffer.from("PK\x03\x04fake-docx-archive", "latin1"),
+        filename: "resume.docx",
+        declaredMime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      })
+    ).rejects.toMatchObject({ status: 415 });
+
+    // Valid PDF passes
+    const validPdf = buildSimplePdf(
       "Senior telecom hardware sales lead with 9 years B2B experience in MTN Nigeria and 5G routers."
     );
-    const docxDoc = await uploadAttemptDocument({
+    const pdfDoc = await uploadAttemptDocument({
       attemptId: att.attemptId,
       attemptToken: att.attemptToken,
-      buffer: docxBuf,
-      filename: "resume.docx",
-      declaredMime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      buffer: validPdf,
+      filename: "resume.pdf",
+      declaredMime: "application/pdf",
     });
-    expect(docxDoc.documentId).toBeTruthy();
+    expect(pdfDoc.documentId).toBeTruthy();
 
     // EICAR PDF gets quarantined as infected and blocks AI evaluation
     const att2 = await createSubmissionAttempt({

@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { getLocalStorageRoot } from "./env";
+import { isAllowedBlobStorageUrl } from "./security/url-safety";
 
 function resolveSafeLocalPath(storageKey: string): string {
   const root = getLocalStorageRoot();
@@ -65,6 +66,9 @@ export async function putPrivateObject(
 export async function getPrivateObject(storageKey: string): Promise<Buffer | null> {
   const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
   if (blobToken && storageKey.startsWith("https://")) {
+    if (!isAllowedBlobStorageUrl(storageKey)) {
+      throw new Error("Disallowed external blob storage host");
+    }
     const res = await fetch(storageKey, {
       headers: { Authorization: `Bearer ${blobToken}` },
     });
@@ -81,6 +85,9 @@ export async function getPrivateObject(storageKey: string): Promise<Buffer | nul
 export async function deletePrivateObject(storageKey: string): Promise<void> {
   const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
   if (blobToken && storageKey.startsWith("https://")) {
+    if (!isAllowedBlobStorageUrl(storageKey)) {
+      throw new Error("Disallowed external blob storage host");
+    }
     const res = await fetch(`https://blob.vercel-storage.com/delete`, {
       method: "POST",
       headers: {

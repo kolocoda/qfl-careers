@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 };
 
 const steps = [
-  ["Prepare your application", "Have a PDF or DOCX CV of up to 5 MB ready, along with examples of work you’ve done. You can apply without an account. We never ask for a photograph, bank details, national identity numbers or previous salary when you apply."],
+  ["Prepare your application", "Have a PDF CV of up to 5 MB ready, along with examples of work you’ve done. You can apply without an account. We never ask for a photograph, bank details, national identity numbers or previous salary when you apply."],
   ["How we review your work", "A member of our hiring team compares your experience with the criteria for the role. For open vacancies, AI may help find relevant examples in your CV. We exclude your name, contact details and demographic information from automated scoring. You can choose human-only review on the form without penalty. AI cannot hire or reject you."],
   ["Interviews and practical checks", "If you’re shortlisted, we’ll invite you to a structured interview or ask you to demonstrate a skill relevant to the role. We only contact referees with your permission. A recruiter sends each referee a single-use link that expires."],
 ];

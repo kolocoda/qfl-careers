@@ -109,6 +109,10 @@ The worker uses PostgreSQL `FOR UPDATE SKIP LOCKED` + lease-token fencing (`leas
   - AI never changes stage, never rejects, and never sends candidate emails.
 - **NDPA 2023 Privacy & Security**:
   - Race-safe `executeAuthorisedPrivacyDeletion` locks `applications FOR UPDATE`, scrubs all PII/answers/evaluations/documents, cancels pending outbox jobs, enqueues `purge_storage_object`, and is backed by PostgreSQL trigger `prevent_write_on_deleted_application()` blocking late writes.
+- **AEGIS Security Command Centre (`/admin/aegis`, `/aegis`) & Platform Hardening** (see [`SECURITY.md`](./SECURITY.md)):
+  - **PDF-Only Upload Pipeline**: Rejects DOCX and all non-PDFs, validates magic bytes (`%PDF-1.x`/`2.0` at offset 0) and `%%EOF`, blocks double extensions/polyglots/encryption/active PDF markers (`/JS`, `/JavaScript`, `/OpenAction`, `/Launch`, `/EmbeddedFile`, hex `#xx` escapes)/decompression bombs inside an isolated child-process sandbox, integrates fail-closed ClamAV (`CLAMAV_HOST`/`CLAMAV_REQUIRED`), and performs Content Disarm & Reconstruction (CDR).
+  - **Defence-in-Depth & Step-Up Auth**: Strict Zod `.strict()` + Unicode NFC + prototype-pollution guards, secondary request inspection middleware, security headers (CSP, HSTS, `X-Frame-Options: DENY`, `nosniff`, `Permissions-Policy`, COOP/CORP), strict CORS allowlist, trusted-proxy IP resolution, brute-force lockout, Admin MFA, single-use session-bound Step-Up OTP (`requireStepUp()`), and honeypot traps.
+  - **AEGIS Command Centre**: Real-time SSE security telemetry, SHA-256 hash-chained `security_events` with tamper detection, consistent `Secure`/`Elevated`/`Under Attack`/`Degraded` state machine, auto-block with never-block allowlist, Fraud Detections, live Security Posture & Scan Reports, Dependencies, Runtime Versions, Service Status, downloadable PDF security reports, and a **Super-Admin-only Staff Activity Audit Trail** (logins, last seen, active session revocation, and full action history).
 
 ---
 
@@ -116,11 +120,12 @@ The worker uses PostgreSQL `FOR UPDATE SKIP LOCKED` + lease-token fencing (`leas
 
 ```bash
 pnpm typecheck      # Strict TypeScript check (tsc --noEmit)
-pnpm test           # Full 18-scenario Acceptance Test Suite (A01–A18) against PostgreSQL
+pnpm test           # Full Acceptance (A01–A18), Search/AI, HTTP RBAC & Security/AEGIS suites
 pnpm build          # Production Next.js 15 build
 pnpm db:migrate     # Apply drizzle/*.sql migrations
 pnpm db:import      # Idempotent 64-profile catalogue sync (0 auto-published)
 pnpm db:seed:demo   # Reset/seed demo staff, open roles, POS campaigns & synthetic candidates
+pnpm db:seed:aegis  # Dev-only: seed synthetic AEGIS security events, blocks & initial scan
 ```
 
 ## Operational Recovery & Rollback Notes

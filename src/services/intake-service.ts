@@ -107,6 +107,7 @@ export async function uploadAttemptDocument(input: {
   buffer: Buffer;
   filename: string;
   declaredMime: string;
+  clientIp?: string;
 }) {
   const db = await getDb();
   const tokenHash = sha256(input.attemptToken);
@@ -123,13 +124,35 @@ export async function uploadAttemptDocument(input: {
 
   const { detectedMime, sha256Hash, safeFilename } = await validateAndDetectUpload(
     input.buffer,
-    input.filename
+    input.filename,
+    input.declaredMime
   );
 
+  const existingSameHash = await db
+    .select()
+    .from(documents)
+    .where(
+      and(
+        eq(documents.attemptId, attempt.id),
+        eq(documents.sha256, sha256Hash),
+        isNull(documents.deletedAt)
+      )
+    )
+    .limit(1);
+  if (existingSameHash[0]) {
+    return {
+      documentId: existingSameHash[0].id,
+      filename: existingSameHash[0].originalFilename,
+      sizeBytes: existingSameHash[0].sizeBytes,
+      detectedMime: existingSameHash[0].detectedMime,
+      scanStatus: existingSameHash[0].scanStatus,
+    };
+  }
+
   const docId = newId("doc");
-  const ext = detectedMime === "application/pdf" ? "pdf" : "docx";
-  const initialKey = `cv/${docId}.${ext}`;
-  const { storageKey } = await putPrivateObject(initialKey, input.buffer, detectedMime);
+  const randomKey = `${newId()}-${sha256Hash.slice(0, 16)}`;
+  const quarantineKey = `quarantine/${randomKey}.pdf`;
+  const { storageKey } = await putPrivateObject(quarantineKey, input.buffer, detectedMime);
 
   await withTransaction(async (tx) => {
     // Mark any prior uncommitted upload on this attempt as expired/replaced
@@ -143,6 +166,8 @@ export async function uploadAttemptDocument(input: {
       attemptId: attempt.id,
       applicationId: null,
       storageKey,
+      quarantineStorageKey: storageKey,
+      cdrApplied: false,
       originalFilename: safeFilename,
       declaredMime: input.declaredMime || detectedMime,
       detectedMime,
@@ -388,10 +413,10 @@ export async function submitApplicationOrInterest(
       }
     }
 
-    // 5. Verify CV document ownership (required for applications, required or optional for interest — PRD 6.4 requires CV PDF/DOCX)
+    // 5. Verify CV document ownership (PDF-only CV required)
     let boundDoc: typeof documents.$inferSelect | null = null;
     if (!payload.documentId) {
-      fieldErrors.documentId = "Please upload your CV (PDF or DOCX, up to 5 MB).";
+      fieldErrors.documentId = "Please upload your CV (PDF, up to 5 MB).";
     } else {
       const dRows = await tx
         .select()

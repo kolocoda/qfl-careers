@@ -6,6 +6,7 @@ import {
   auditLog,
   documents,
   evaluations,
+  fraudFlags,
   outbox,
   questions,
   requisitions,
@@ -14,12 +15,14 @@ import {
   systemSettings,
   verificationFindings,
 } from "@/db/schema";
-import { newId, randomToken } from "@/lib/crypto";
+import { newId, randomToken, sha256 } from "@/lib/crypto";
 import { dispatchEmailMessage } from "@/lib/email";
-import { deletePrivateObject, getPrivateObject } from "@/lib/storage";
+import { deletePrivateObject, getPrivateObject, putPrivateObject } from "@/lib/storage";
 import { redactPiiForAi, scanAndExtractDocument } from "@/lib/documents";
+import { emitSecurityEvent } from "./security-events-service";
 import { runAiEvaluation } from "@/lib/ai/evaluator";
 import { isAutoRunWorkerEnabled } from "@/lib/env";
+import { isSafePublicHttpsUrl } from "@/lib/security/url-safety";
 
 const LEASE_DURATION_MS = 60_000;
 
@@ -174,6 +177,30 @@ async function handleScanDocument(job: ClaimedJob): Promise<void> {
 
   const scan = await scanAndExtractDocument(buffer, doc.detectedMime);
 
+  // If clean and CDR produced a reconstructed PDF, store the clean copy privately and drop raw quarantine file
+  let cleanStorageKey = doc.storageKey;
+  let cleanSizeBytes = doc.sizeBytes;
+  if (scan.scanStatus === "clean" && scan.cleanPdfBuffer) {
+    const cleanHash = sha256(scan.cleanPdfBuffer);
+    const targetCleanKey = `cv/${newId()}-${cleanHash.slice(0, 16)}.pdf`;
+    const uploaded = await putPrivateObject(targetCleanKey, scan.cleanPdfBuffer, "application/pdf");
+    cleanStorageKey = uploaded.storageKey;
+    cleanSizeBytes = scan.cleanPdfBuffer.length;
+    if (doc.quarantineStorageKey && process.env.KEEP_UPLOAD_QUARANTINE !== "true") {
+      await deletePrivateObject(doc.quarantineStorageKey).catch(() => {});
+    }
+  } else if (scan.threatCategory) {
+    emitSecurityEvent({
+      type: scan.threatCategory,
+      severity: scan.threatCategory === "malware_detected" ? "critical" : "high",
+      ip: "upload-worker",
+      method: "POST",
+      path: "/api/v1/attempts/upload",
+      matchedRule: scan.matchedRule || "document_scan_blocked",
+      payloadExcerpt: `${doc.originalFilename}: ${scan.scanNote}`.slice(0, 240),
+    });
+  }
+
   // Get candidate snapshot for PII redaction if associated with an application
   let candidateInfo: { fullName?: string; email?: string; phone?: string; city?: string } | undefined;
   let appRow: typeof applications.$inferSelect | undefined;
@@ -211,6 +238,11 @@ async function handleScanDocument(job: ClaimedJob): Promise<void> {
       await tx
         .update(documents)
         .set({
+          storageKey: cleanStorageKey,
+          sizeBytes: cleanSizeBytes,
+          cdrApplied: scan.cdrApplied,
+          avEngine: scan.avEngine,
+          pageCount: scan.pageCount,
           scanStatus: scan.scanStatus,
           scanNote: scan.scanNote,
           extractedText: scan.scanStatus === "clean" ? scan.extractedText : null,
@@ -234,6 +266,23 @@ async function handleScanDocument(job: ClaimedJob): Promise<void> {
             updatedAt: new Date(),
           })
           .where(eq(applications.id, doc.applicationId));
+
+        if (scan.scanStatus === "infected") {
+          await tx.insert(fraudFlags).values({
+            id: newId("frd"),
+            applicationId: doc.applicationId,
+            flagType: "malicious_upload_pattern",
+            severity: "critical",
+            reason: scan.scanNote,
+            evidenceJson: {
+              documentId: doc.id,
+              filename: doc.originalFilename,
+              avEngine: scan.avEngine,
+              matchedRule: scan.matchedRule || "malware",
+            },
+            status: "open",
+          });
+        }
       } else if (scan.scanStatus === "clean" && locked.intake_type === "application") {
         if (locked.ai_opt_out) {
           // Enforce ai_opt_out: route directly to manual_only, never invoke AI (EGM #5)
@@ -539,21 +588,7 @@ async function handleVerifyClaims(job: ClaimedJob): Promise<void> {
     });
   } else {
     for (const [kind, url] of entries) {
-      let validPublicHttps = false;
-      try {
-        const parsed = new URL(url);
-        const host = parsed.hostname.toLowerCase();
-        const isPrivateHost =
-          host === "localhost" ||
-          host.startsWith("127.") ||
-          host.startsWith("10.") ||
-          host.startsWith("192.168.") ||
-          host === "169.254.169.254" ||
-          host.endsWith(".local");
-        validPublicHttps = parsed.protocol === "https:" && !isPrivateHost;
-      } catch {
-        validPublicHttps = false;
-      }
+      const validPublicHttps = isSafePublicHttpsUrl(url, { allowHttp: false });
 
       if (!validPublicHttps) {
         findingsToInsert.push({

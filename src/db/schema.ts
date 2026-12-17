@@ -32,6 +32,10 @@ export const users = pgTable("users", {
   canViewAllIntelligence: boolean("can_view_all_intelligence").notNull().default(false),
   canManageAiModels: boolean("can_manage_ai_models").notNull().default(false),
   canViewAllAiUsage: boolean("can_view_all_ai_usage").notNull().default(false),
+  canViewAegis: boolean("can_view_aegis").notNull().default(false),
+  canManageAegis: boolean("can_manage_aegis").notNull().default(false),
+  failedLoginCount: integer("failed_login_count").notNull().default(0),
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
   mfaRequired: boolean("mfa_required").notNull().default(false),
   mfaCodeHash: text("mfa_code_hash"),
   mfaCodeExpiresAt: timestamp("mfa_code_expires_at", { withTimezone: true }),
@@ -51,6 +55,10 @@ export const sessions = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     tokenHash: text("token_hash").notNull().unique(),
     mfaVerifiedAt: timestamp("mfa_verified_at", { withTimezone: true }),
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    stepupVerifiedUntil: timestamp("stepup_verified_until", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -507,6 +515,10 @@ export const documents = pgTable(
       .references(() => submissionAttempts.id),
     applicationId: text("application_id").references(() => applications.id),
     storageKey: text("storage_key").notNull().unique(),
+    quarantineStorageKey: text("quarantine_storage_key"),
+    cdrApplied: boolean("cdr_applied").notNull().default(false),
+    avEngine: text("av_engine"),
+    pageCount: integer("page_count"),
     originalFilename: text("original_filename").notNull(),
     declaredMime: text("declared_mime").notNull(),
     detectedMime: text("detected_mime").notNull(),
@@ -820,9 +832,16 @@ export const auditLog = pgTable(
     entityType: text("entity_type").notNull(),
     entityId: text("entity_id").notNull(),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    prevHash: text("prev_hash"),
+    hash: text("hash"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("idx_audit_entity").on(t.entityType, t.entityId, t.createdAt)]
+  (t) => [
+    index("idx_audit_entity").on(t.entityType, t.entityId, t.createdAt),
+    index("idx_audit_actor_created").on(t.actorId, t.createdAt),
+  ]
 );
 
 export const systemSettings = pgTable("system_settings", {
@@ -1084,4 +1103,229 @@ export const aiUserLimits = pgTable("ai_user_limits", {
   updatedBy: text("updated_by").references(() => users.id),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ---------------------------------------------------------------------------
+// 8. AEGIS Security Centre, Step-Up Auth, Fraud Detections & Health Tables
+// ---------------------------------------------------------------------------
+
+export const SECURITY_EVENT_TYPES = [
+  "failed_login",
+  "brute_force",
+  "sql_injection",
+  "xss_payload",
+  "path_traversal",
+  "command_injection",
+  "ssrf_probe",
+  "ddos_flood",
+  "rate_limit_exceeded",
+  "malicious_upload",
+  "malware_detected",
+  "suspicious_pdf",
+  "csrf_failure",
+  "auth_bypass_attempt",
+  "privilege_escalation_attempt",
+  "idor_attempt",
+  "data_exfiltration_suspected",
+  "bot_activity",
+  "honeypot_triggered",
+  "invalid_token",
+  "scanner_detected",
+  "other",
+] as const;
+
+export type SecurityEventType = (typeof SECURITY_EVENT_TYPES)[number];
+export type SecuritySeverity = "low" | "medium" | "high" | "critical";
+export type SecurityEventStatus = "active" | "acknowledged" | "resolved" | "false_positive" | "blocked";
+
+export const securityEvents = pgTable(
+  "security_events",
+  {
+    id: text("id").primaryKey(),
+    type: text("type").notNull(),
+    severity: text("severity").notNull(),
+    ip: text("ip").notNull(),
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    sessionId: text("session_id"),
+    userAgent: text("user_agent"),
+    method: text("method"),
+    path: text("path"),
+    matchedRule: text("matched_rule"),
+    payloadExcerpt: text("payload_excerpt"),
+    geo: jsonb("geo").$type<{ country?: string; city?: string; asn?: string } | null>(),
+    status: text("status").notNull().default("active"),
+    count: integer("count").notNull().default(1),
+    firstSeen: timestamp("first_seen", { withTimezone: true }).notNull().defaultNow(),
+    lastSeen: timestamp("last_seen", { withTimezone: true }).notNull().defaultNow(),
+    handledBy: text("handled_by").references(() => users.id, { onDelete: "set null" }),
+    handledAt: timestamp("handled_at", { withTimezone: true }),
+    notes: text("notes"),
+    prevHash: text("prev_hash").notNull(),
+    hash: text("hash").notNull(),
+  },
+  (t) => [
+    index("idx_sec_events_last_seen").on(t.lastSeen),
+    index("idx_sec_events_status_sev").on(t.status, t.severity, t.lastSeen),
+    index("idx_sec_events_ip_type").on(t.ip, t.type, t.lastSeen),
+    index("idx_sec_events_type").on(t.type, t.lastSeen),
+  ]
+);
+
+export const blockedIps = pgTable(
+  "blocked_ips",
+  {
+    id: text("id").primaryKey(),
+    ipOrCidr: text("ip_or_cidr").notNull(),
+    reason: text("reason").notNull(),
+    sourceEventId: text("source_event_id").references(() => securityEvents.id, { onDelete: "set null" }),
+    createdBy: text("created_by").notNull().default("auto"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    status: text("status").notNull().default("active"), // 'active' | 'expired' | 'unblocked'
+    unblockedBy: text("unblocked_by").references(() => users.id, { onDelete: "set null" }),
+    unblockedAt: timestamp("unblocked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_blocked_ips_active").on(t.status, t.ipOrCidr),
+    index("idx_blocked_ips_expires").on(t.expiresAt),
+  ]
+);
+
+export const ipAllowlist = pgTable("ip_allowlist", {
+  id: text("id").primaryKey(),
+  ipOrCidr: text("ip_or_cidr").notNull().unique(),
+  label: text("label").notNull(),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const securityScans = pgTable(
+  "security_scans",
+  {
+    id: text("id").primaryKey(),
+    triggerType: text("trigger_type").notNull().default("manual"),
+    status: text("status").notNull().default("pass"), // 'pass' | 'warn' | 'fail'
+    postureScore: integer("posture_score").notNull().default(100),
+    summary: text("summary").notNull(),
+    criticalCount: integer("critical_count").notNull().default(0),
+    highCount: integer("high_count").notNull().default(0),
+    mediumCount: integer("medium_count").notNull().default(0),
+    lowCount: integer("low_count").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    triggeredBy: text("triggered_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [index("idx_security_scans_started").on(t.startedAt)]
+);
+
+export const scanFindings = pgTable(
+  "scan_findings",
+  {
+    id: text("id").primaryKey(),
+    scanId: text("scan_id")
+      .notNull()
+      .references(() => securityScans.id, { onDelete: "cascade" }),
+    category: text("category").notNull(),
+    title: text("title").notNull(),
+    severity: text("severity").notNull(),
+    status: text("status").notNull().default("warn"),
+    remediation: text("remediation").notNull(),
+    evidence: text("evidence"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_scan_findings_scan").on(t.scanId)]
+);
+
+export const dependencyFindings = pgTable(
+  "dependency_findings",
+  {
+    id: text("id").primaryKey(),
+    scanId: text("scan_id").references(() => securityScans.id, { onDelete: "cascade" }),
+    packageName: text("package_name").notNull(),
+    currentVersion: text("current_version").notNull(),
+    vulnerabilityTitle: text("vulnerability_title").notNull(),
+    advisoryId: text("advisory_id"),
+    severity: text("severity").notNull(),
+    fixedVersion: text("fixed_version"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_dep_findings_scan").on(t.scanId, t.severity)]
+);
+
+export const serviceHealthChecks = pgTable(
+  "service_health_checks",
+  {
+    id: text("id").primaryKey(),
+    serviceName: text("service_name").notNull(),
+    status: text("status").notNull(), // 'healthy' | 'degraded' | 'down'
+    latencyMs: integer("latency_ms").notNull().default(0),
+    details: text("details"),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_service_health_name_checked").on(t.serviceName, t.checkedAt)]
+);
+
+export const fraudFlags = pgTable(
+  "fraud_flags",
+  {
+    id: text("id").primaryKey(),
+    applicationId: text("application_id").references(() => applications.id, { onDelete: "cascade" }),
+    flagType: text("flag_type").notNull(),
+    severity: text("severity").notNull().default("medium"),
+    reason: text("reason").notNull(),
+    evidenceJson: jsonb("evidence_json").$type<Record<string, unknown>>().notNull().default({}),
+    status: text("status").notNull().default("open"), // 'open' | 'confirmed_fraud' | 'dismissed'
+    reviewedBy: text("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_fraud_flags_status_created").on(t.status, t.createdAt),
+    index("idx_fraud_flags_app").on(t.applicationId),
+  ]
+);
+
+export const stepupChallenges = pgTable(
+  "stepup_challenges",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    elevatedUntil: timestamp("elevated_until", { withTimezone: true }),
+    ip: text("ip"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_stepup_user_session").on(t.userId, t.sessionId, t.createdAt)]
+);
+
+export const aegisSettings = pgTable("aegis_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<unknown>().notNull(),
+  updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const aegisReports = pgTable(
+  "aegis_reports",
+  {
+    id: text("id").primaryKey(),
+    reportType: text("report_type").notNull().default("on_demand"),
+    title: text("title").notNull(),
+    summary: text("summary").notNull(),
+    payloadJson: jsonb("payload_json").$type<Record<string, unknown>>().notNull(),
+    generatedBy: text("generated_by").references(() => users.id, { onDelete: "set null" }),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_aegis_reports_created").on(t.createdAt)]
+);
+
 

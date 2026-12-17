@@ -16,6 +16,8 @@ export default function AdminLoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("admin@quantumforgelabs.com");
   const [password, setPassword] = useState("QflAdmin2026!");
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,11 +29,19 @@ export default function AdminLoginPage() {
       const res = await fetch("/api/v1/admin/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({
+          email,
+          password,
+          ...(mfaRequired && mfaCode.trim() ? { mfaCode: mfaCode.trim() } : {}),
+        }),
       });
       const json = await res.json();
       if (!res.ok) {
         setError(json?.error?.message || "Sign-in failed.");
+        return;
+      }
+      if (json.mfaRequired) {
+        setMfaRequired(true);
         return;
       }
       router.push("/admin");
@@ -90,6 +100,24 @@ export default function AdminLoginPage() {
               className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
             />
           </div>
+          {mfaRequired && (
+            <div>
+              <label htmlFor="staff-mfa" className="block text-sm font-semibold text-slate-800">
+                6-digit MFA verification code
+              </label>
+              <input
+                id="staff-mfa"
+                inputMode="numeric"
+                pattern="\d{6}"
+                maxLength={6}
+                required
+                placeholder="Enter 6-digit code sent to your email"
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-orange-400 px-3 font-mono text-sm tracking-widest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+              />
+            </div>
+          )}
           <button
             type="submit"
             disabled={loading}

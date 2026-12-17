@@ -1,28 +1,75 @@
-import zlib from "zlib";
-import JSZip from "jszip";
-import mammoth from "mammoth";
+import { spawn } from "child_process";
+import path from "path";
 import { sha256 } from "./crypto";
 import type { ParsedCvProfile } from "@/db/schema";
+import { EICAR_SIGNATURE, scanBufferForMalware } from "./security/av-scanner";
+import { reconstructCleanPdf } from "./security/pdf-cdr";
 
-export const MAX_CV_BYTES = 5 * 1024 * 1024; // 5 MB (PRD 6.4)
-const MAX_DOCX_ENTRIES = 500;
-const MAX_DOCX_UNCOMPRESSED = 25 * 1024 * 1024;
-const MAX_DOCX_RATIO = 20;
+export { EICAR_SIGNATURE };
 
-export const EICAR_SIGNATURE =
-  "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
-
+export const MAX_CV_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 5 * 1024 * 1024); // 5 MB
 export const MIME_PDF = "application/pdf";
-export const MIME_DOCX =
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+const DANGEROUS_EXTENSIONS = new Set([
+  "exe",
+  "dll",
+  "bat",
+  "cmd",
+  "com",
+  "scr",
+  "pif",
+  "vbs",
+  "vbe",
+  "js",
+  "jse",
+  "mjs",
+  "cjs",
+  "php",
+  "phtml",
+  "phar",
+  "asp",
+  "aspx",
+  "jsp",
+  "sh",
+  "bash",
+  "zsh",
+  "ps1",
+  "py",
+  "rb",
+  "pl",
+  "jar",
+  "war",
+  "html",
+  "htm",
+  "svg",
+  "xhtml",
+  "xml",
+  "doc",
+  "docx",
+  "docm",
+  "xls",
+  "xlsx",
+  "xlsm",
+  "ppt",
+  "pptx",
+  "zip",
+  "rar",
+  "7z",
+  "tar",
+  "gz",
+  "rtf",
+  "lnk",
+]);
 
 export class DocumentValidationError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  suspicious: boolean;
+  constructor(status: number, code: string, message: string, suspicious = false) {
     super(message);
     this.status = status;
     this.code = code;
+    this.suspicious = suspicious;
   }
 }
 
@@ -32,172 +79,212 @@ export function sanitizeFilename(name: string): string {
 }
 
 /**
- * Validates size, magic bytes, and structural container safety (DOCX ZIP-bomb protection).
+ * Validates filename against null bytes, path traversal, double extensions, and non-PDF extensions.
+ */
+export function validateUploadFilename(rawFilename: string): string {
+  if (!rawFilename || typeof rawFilename !== "string") {
+    throw new DocumentValidationError(400, "INVALID_FILENAME", "Missing filename.", false);
+  }
+  if (rawFilename.includes("\u0000") || /[\u0001-\u001F\u007F]/.test(rawFilename)) {
+    throw new DocumentValidationError(400, "MALICIOUS_FILENAME", "Filename contains illegal control characters.", true);
+  }
+  if (rawFilename.includes("..") || rawFilename.includes("/") || rawFilename.includes("\\")) {
+    throw new DocumentValidationError(400, "PATH_TRAVERSAL_FILENAME", "Filename contains illegal path characters.", true);
+  }
+
+  const trimmed = rawFilename.trim();
+  const segments = trimmed.split(".").filter(Boolean);
+  if (segments.length < 2) {
+    throw new DocumentValidationError(415, "PDF_ONLY", "Only PDF files (.pdf) are accepted.", false);
+  }
+
+  const finalExt = segments[segments.length - 1].toLowerCase();
+  if (finalExt !== "pdf") {
+    throw new DocumentValidationError(
+      415,
+      "PDF_ONLY",
+      "Only PDF files are accepted. Please export your CV as a PDF and try again.",
+      DANGEROUS_EXTENSIONS.has(finalExt)
+    );
+  }
+
+  // Reject double extensions like cv.pdf.exe, cv.php.pdf, cv.html.pdf, cv.docx.pdf
+  for (let i = 1; i < segments.length - 1; i++) {
+    const innerExt = segments[i].toLowerCase();
+    if (DANGEROUS_EXTENSIONS.has(innerExt)) {
+      throw new DocumentValidationError(
+        415,
+        "DOUBLE_EXTENSION_BLOCKED",
+        "Suspicious double file extension rejected. Rename to a simple .pdf filename.",
+        true
+      );
+    }
+  }
+
+  return sanitizeFilename(trimmed);
+}
+
+export interface SandboxPdfResult {
+  ok: boolean;
+  code?: string;
+  reason?: string;
+  matchedToken?: string;
+  suspicious?: boolean;
+  malware?: boolean;
+  pdfVersion?: string;
+  pageCount?: number;
+  objectCount?: number;
+  extractedText?: string;
+}
+
+/**
+ * Executes PDF structural validation, active-content inspection, decompression-bomb checks,
+ * and text extraction inside an isolated Node child process (zero secrets, bounded heap, kill timeout).
+ */
+export async function runSandboxedPdfInspection(
+  buffer: Buffer,
+  timeoutMs = 6000
+): Promise<SandboxPdfResult> {
+  const workerPath = path.resolve(process.cwd(), "src/lib/security/pdf-sandbox-worker.mjs");
+
+  return new Promise<SandboxPdfResult>((resolve) => {
+    const child = spawn(
+      process.execPath,
+      ["--max-old-space-size=128", workerPath, String(MAX_CV_BYTES)],
+      {
+        env: { NODE_ENV: "production" }, // Zero secrets passed into parser sandbox
+        stdio: ["pipe", "pipe", "pipe"],
+      }
+    );
+
+    const outChunks: Buffer[] = [];
+    let settled = false;
+
+    const finish = (res: SandboxPdfResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      finish({
+        ok: false,
+        code: "SANDBOX_TIMEOUT",
+        reason: "PDF parsing exceeded strict safety time limit.",
+        suspicious: true,
+      });
+    }, timeoutMs);
+
+    child.stdout.on("data", (c: Buffer) => outChunks.push(c));
+    child.on("error", () => {
+      finish({
+        ok: false,
+        code: "SANDBOX_EXEC_ERROR",
+        reason: "Isolated PDF validation worker failed to start (fail-closed).",
+        suspicious: true,
+      });
+    });
+
+    child.on("close", () => {
+      const rawOut = Buffer.concat(outChunks).toString("utf8").trim();
+      if (!rawOut) {
+        finish({
+          ok: false,
+          code: "SANDBOX_EMPTY_OUTPUT",
+          reason: "PDF validation worker terminated without output (fail-closed).",
+          suspicious: true,
+        });
+        return;
+      }
+      try {
+        finish(JSON.parse(rawOut) as SandboxPdfResult);
+      } catch {
+        finish({
+          ok: false,
+          code: "SANDBOX_INVALID_OUTPUT",
+          reason: "Malformed output from PDF validation worker (fail-closed).",
+          suspicious: true,
+        });
+      }
+    });
+
+    child.stdin.on("error", () => {
+      // ignore EPIPE if child rejected early
+    });
+    child.stdin.end(buffer);
+  });
+}
+
+/**
+ * Pre-acceptance synchronous & magic-byte validation for PDF-only CV uploads (Phase 2.1).
  */
 export async function validateAndDetectUpload(
   buffer: Buffer,
-  filename: string
+  filename: string,
+  declaredMime?: string
 ): Promise<{ detectedMime: string; sha256Hash: string; safeFilename: string }> {
   if (buffer.length === 0) {
-    throw new DocumentValidationError(422, "EMPTY_FILE", "Uploaded file is empty.");
+    throw new DocumentValidationError(422, "EMPTY_FILE", "Uploaded file is empty.", false);
   }
   if (buffer.length > MAX_CV_BYTES) {
     throw new DocumentValidationError(
       413,
       "FILE_TOO_LARGE",
-      "CV file exceeds the 5 MB limit."
+      `CV file exceeds the ${Math.round(MAX_CV_BYTES / (1024 * 1024))} MB limit.`,
+      false
     );
   }
 
-  const safeFilename = sanitizeFilename(filename);
+  const safeFilename = validateUploadFilename(filename);
 
-  // Check PDF magic bytes: %PDF-
-  if (buffer.length >= 5 && buffer.subarray(0, 5).toString("ascii") === "%PDF-") {
-    return { detectedMime: MIME_PDF, sha256Hash: sha256(buffer), safeFilename };
-  }
-
-  // Check DOCX magic bytes: PK\x03\x04 + valid ZIP containing word/document.xml
+  // Reject mismatch if client explicitly declared a non-PDF MIME (ignoring generic octet-stream/empty)
+  const cleanDeclared = (declaredMime || "").split(";")[0].trim().toLowerCase();
   if (
-    buffer.length >= 4 &&
-    buffer[0] === 0x50 &&
-    buffer[1] === 0x4b &&
-    buffer[2] === 0x03 &&
-    buffer[3] === 0x04
+    cleanDeclared &&
+    cleanDeclared !== MIME_PDF &&
+    cleanDeclared !== "application/octet-stream" &&
+    cleanDeclared !== "application/x-pdf"
   ) {
-    let zip: JSZip;
-    try {
-      zip = await JSZip.loadAsync(buffer);
-    } catch {
-      throw new DocumentValidationError(
-        415,
-        "UNSUPPORTED_MEDIA_TYPE",
-        "File is not a valid DOCX archive."
-      );
-    }
-
-    const entries = Object.values(zip.files);
-    if (entries.length > MAX_DOCX_ENTRIES) {
-      throw new DocumentValidationError(
-        415,
-        "ARCHIVE_LIMIT_EXCEEDED",
-        "DOCX archive contains too many entries."
-      );
-    }
-
-    let totalUncompressed = 0;
-    for (const entry of entries) {
-      if (entry.dir) continue;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const meta = (entry as any)._data;
-      const uncompressedSize = Number(meta?.uncompressedSize || 0);
-      totalUncompressed += uncompressedSize;
-      if (totalUncompressed > MAX_DOCX_UNCOMPRESSED) {
-        throw new DocumentValidationError(
-          413,
-          "ARCHIVE_TOO_LARGE",
-          "DOCX uncompressed content exceeds safety limit."
-        );
-      }
-    }
-    if (buffer.length > 0 && totalUncompressed / buffer.length > MAX_DOCX_RATIO) {
-      throw new DocumentValidationError(
-        415,
-        "SUSPICIOUS_COMPRESSION",
-        "DOCX compression ratio exceeds safety limit."
-      );
-    }
-
-    if (!zip.files["word/document.xml"]) {
-      throw new DocumentValidationError(
-        415,
-        "UNSUPPORTED_MEDIA_TYPE",
-        "Only PDF and DOCX files are accepted."
-      );
-    }
-
-    return { detectedMime: MIME_DOCX, sha256Hash: sha256(buffer), safeFilename };
+    throw new DocumentValidationError(
+      415,
+      "MIME_MISMATCH",
+      "Only PDF files (application/pdf) are accepted.",
+      true
+    );
   }
 
-  throw new DocumentValidationError(
-    415,
-    "UNSUPPORTED_MEDIA_TYPE",
-    "File content does not match a valid PDF or DOCX document."
-  );
-}
-
-/**
- * Pure TypeScript, zero-DOM PDF text extractor supporting literal/hex text operators
- * and FlateDecode streams. Works reliably across serverless, PGlite, and Node 20.
- */
-function extractPdfText(buffer: Buffer): string {
-  const latin = buffer.toString("latin1");
-  const chunks: string[] = [];
-
-  const decodePdfString = (raw: string): string => {
-    return raw
-      .replace(/\\n/g, "\n")
-      .replace(/\\r/g, " ")
-      .replace(/\\t/g, " ")
-      .replace(/\\\(/g, "(")
-      .replace(/\\\)/g, ")")
-      .replace(/\\\\/g, "\\");
-  };
-
-  const extractFromContentStream = (content: string) => {
-    // Match (text) Tj or [(text) -10 (more)] TJ
-    const tjMatches = content.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g);
-    for (const m of tjMatches) {
-      chunks.push(decodePdfString(m[1]));
-    }
-    const tjArrayMatches = content.matchAll(/\[([\s\S]*?)\]\s*TJ/g);
-    for (const arr of tjArrayMatches) {
-      const parts = arr[1].matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g);
-      let line = "";
-      for (const p of parts) {
-        line += decodePdfString(p[1]);
-      }
-      if (line.trim()) chunks.push(line);
-    }
-  };
-
-  // Inspect streams with strict decompression-bomb caps (10 MB per stream, 20 MB total)
-  const MAX_STREAM_INFLATE_BYTES = 10 * 1024 * 1024;
-  const MAX_TOTAL_INFLATE_BYTES = 20 * 1024 * 1024;
-  let totalInflatedBytes = 0;
-
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match: RegExpExecArray | null;
-  while ((match = streamRegex.exec(latin)) !== null) {
-    const rawStream = match[1];
-    const headerBefore = latin.slice(Math.max(0, match.index - 200), match.index);
-    let decoded = rawStream;
-    if (headerBefore.includes("/FlateDecode")) {
-      if (totalInflatedBytes >= MAX_TOTAL_INFLATE_BYTES) break;
-      try {
-        const remaining = Math.min(MAX_STREAM_INFLATE_BYTES, MAX_TOTAL_INFLATE_BYTES - totalInflatedBytes);
-        const inflated = zlib.inflateSync(Buffer.from(rawStream, "latin1"), {
-          maxOutputLength: remaining,
-        });
-        totalInflatedBytes += inflated.length;
-        decoded = inflated.toString("latin1");
-      } catch {
-        continue;
-      }
-    }
-    extractFromContentStream(decoded);
+  // Strict magic header check at offset 0: %PDF-1.[0-7] or %PDF-2.0 (rejects polyglots & non-PDFs)
+  const head = buffer.subarray(0, 16).toString("latin1");
+  if (!/^%PDF-(1\.[0-7]|2\.0)[\r\n]/.test(head)) {
+    const hasLaterPdf = buffer.indexOf("%PDF-") > 0;
+    throw new DocumentValidationError(
+      415,
+      hasLaterPdf ? "PDF_POLYGLOT" : "UNSUPPORTED_MEDIA_TYPE",
+      hasLaterPdf
+        ? "File rejected: unexpected data found before PDF header."
+        : "Only genuine PDF files are accepted.",
+      true
+    );
   }
 
-  // Also check top-level BT..ET blocks outside compressed streams
-  if (chunks.length === 0) {
-    extractFromContentStream(latin);
+  // Require %%EOF marker near the end of the file (reject truncated/corrupt files)
+  const tail = buffer.subarray(Math.max(0, buffer.length - 2048)).toString("latin1");
+  if (!tail.includes("%%EOF")) {
+    throw new DocumentValidationError(
+      415,
+      "TRUNCATED_PDF",
+      "Uploaded PDF appears truncated or corrupted (missing %%EOF).",
+      true
+    );
   }
 
-  return chunks
-    .join("\n")
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\u00A0-\u024F\u20A6]/g, " ")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return { detectedMime: MIME_PDF, sha256Hash: sha256(buffer), safeFilename };
 }
 
 export interface ScanExtractResult {
@@ -206,115 +293,106 @@ export interface ScanExtractResult {
   extractedText: string;
   extractionQuality: "high" | "low" | "unreadable";
   parsedProfile: ParsedCvProfile | null;
+  avEngine: string;
+  pageCount: number | null;
+  cdrApplied: boolean;
+  cleanPdfBuffer?: Buffer;
+  threatCategory?: "malware_detected" | "suspicious_pdf" | "malicious_upload";
+  matchedRule?: string;
 }
 
 /**
- * Local AV stub + structural validator + text extractor.
- * Production deployments can swap in a ClamAV / cloud AV scanner adapter here.
+ * Full Phase 2.2–2.4 processing pipeline:
+ * 1. Antivirus scan (ClamAV clamd + signature engine — FAIL-CLOSED if scanner unavailable)
+ * 2. Isolated sandboxed PDF structural + active-content + decompression-bomb inspection
+ * 3. Content Disarm & Reconstruction (CDR) producing a clean PDF copy
+ * 4. Safe text extraction & structured CV profile parsing
  */
 export async function scanAndExtractDocument(
   buffer: Buffer,
   detectedMime: string
 ): Promise<ScanExtractResult> {
-  const asciiView = buffer.toString("latin1");
-
-  // 1. EICAR test virus signature check
-  if (asciiView.includes(EICAR_SIGNATURE)) {
+  if (detectedMime !== MIME_PDF) {
     return {
-      scanStatus: "infected",
-      scanNote: "Malware signature detected (EICAR test pattern). File quarantined and blocked.",
+      scanStatus: "failed",
+      scanNote: "Only PDF files are permitted.",
       extractedText: "",
       extractionQuality: "unreadable",
       parsedProfile: null,
+      avEngine: "policy-gate",
+      pageCount: null,
+      cdrApplied: false,
+      threatCategory: "malicious_upload",
+      matchedRule: "non_pdf_mime",
     };
   }
 
-  // 2. Active-content checks
-  if (detectedMime === MIME_PDF) {
-    if (/\/(JavaScript|JS|Launch)\b/.test(asciiView)) {
-      return {
-        scanStatus: "infected",
-        scanNote: "Active script or launch action detected inside PDF. File restricted.",
-        extractedText: "",
-        extractionQuality: "unreadable",
-        parsedProfile: null,
-      };
-    }
-
-    const extractedText = extractPdfText(buffer);
-    if (extractedText.includes(EICAR_SIGNATURE)) {
-      return {
-        scanStatus: "infected",
-        scanNote: "Malware signature detected inside extracted PDF stream (EICAR test pattern). File quarantined.",
-        extractedText: "",
-        extractionQuality: "unreadable",
-        parsedProfile: null,
-      };
-    }
-    const readableLen = extractedText.replace(/\s+/g, "").length;
-    const extractionQuality =
-      readableLen >= 100 ? "high" : readableLen >= 25 ? "low" : "unreadable";
-
+  // 1. AV scan (fail closed if scanner unavailable)
+  const av = await scanBufferForMalware(buffer);
+  if (av.status === "infected") {
     return {
-      scanStatus: "clean",
-      scanNote: "Structural and signature scan passed (PDF).",
-      extractedText,
-      extractionQuality,
-      parsedProfile: extractionQuality === "unreadable" ? null : parseCvTextToProfile(extractedText),
+      scanStatus: "infected",
+      scanNote: av.note,
+      extractedText: "",
+      extractionQuality: "unreadable",
+      parsedProfile: null,
+      avEngine: av.engine,
+      pageCount: null,
+      cdrApplied: false,
+      threatCategory: "malware_detected",
+      matchedRule: av.signature || "av_signature",
+    };
+  }
+  if (av.status === "scanner_unavailable") {
+    return {
+      scanStatus: "failed",
+      scanNote: av.note,
+      extractedText: "",
+      extractionQuality: "unreadable",
+      parsedProfile: null,
+      avEngine: av.engine,
+      pageCount: null,
+      cdrApplied: false,
+      threatCategory: "malicious_upload",
+      matchedRule: "av_fail_closed",
     };
   }
 
-  if (detectedMime === MIME_DOCX) {
-    try {
-      const zip = await JSZip.loadAsync(buffer);
-      if (zip.files["word/vbaProject.bin"] || Object.keys(zip.files).some((k) => k.endsWith(".bin") && k.includes("vba"))) {
-        return {
-          scanStatus: "infected",
-          scanNote: "Embedded VBA macro detected inside DOCX. File restricted.",
-          extractedText: "",
-          extractionQuality: "unreadable",
-          parsedProfile: null,
-        };
-      }
-      const res = await mammoth.extractRawText({ buffer });
-      const extractedText = (res.value || "").trim();
-      if (extractedText.includes(EICAR_SIGNATURE)) {
-        return {
-          scanStatus: "infected",
-          scanNote: "Malware signature detected inside DOCX text stream (EICAR test pattern). File quarantined.",
-          extractedText: "",
-          extractionQuality: "unreadable",
-          parsedProfile: null,
-        };
-      }
-      const readableLen = extractedText.replace(/\s+/g, "").length;
-      const extractionQuality =
-        readableLen >= 100 ? "high" : readableLen >= 25 ? "low" : "unreadable";
-
-      return {
-        scanStatus: "clean",
-        scanNote: "Structural and signature scan passed (DOCX).",
-        extractedText,
-        extractionQuality,
-        parsedProfile: extractionQuality === "unreadable" ? null : parseCvTextToProfile(extractedText),
-      };
-    } catch (err) {
-      return {
-        scanStatus: "failed",
-        scanNote: `DOCX extraction error: ${err instanceof Error ? err.message : "unknown"}`,
-        extractedText: "",
-        extractionQuality: "unreadable",
-        parsedProfile: null,
-      };
-    }
+  // 2. Isolated sandboxed PDF inspection & text extraction
+  const sandbox = await runSandboxedPdfInspection(buffer);
+  if (!sandbox.ok) {
+    return {
+      scanStatus: sandbox.malware || sandbox.code === "ACTIVE_PDF_CONTENT" ? "infected" : "failed",
+      scanNote: sandbox.reason || "PDF failed structural safety checks.",
+      extractedText: "",
+      extractionQuality: "unreadable",
+      parsedProfile: null,
+      avEngine: av.engine,
+      pageCount: null,
+      cdrApplied: false,
+      threatCategory: sandbox.malware ? "malware_detected" : "suspicious_pdf",
+      matchedRule: sandbox.matchedToken || sandbox.code || "pdf_sandbox_rejected",
+    };
   }
+
+  // 3. Content Disarm & Reconstruction (CDR) — produce clean copy without scripts/metadata
+  const extractedText = sandbox.extractedText || "";
+  const cdr = await reconstructCleanPdf(buffer, extractedText);
+
+  const readableLen = extractedText.replace(/\s+/g, "").length;
+  const extractionQuality =
+    readableLen >= 100 ? "high" : readableLen >= 25 ? "low" : "unreadable";
 
   return {
-    scanStatus: "failed",
-    scanNote: "Unsupported document format.",
-    extractedText: "",
-    extractionQuality: "unreadable",
-    parsedProfile: null,
+    scanStatus: "clean",
+    scanNote: `PDF verified clean (${av.engine}, ${cdr.method}, ${sandbox.pageCount ?? 1}p).`,
+    extractedText,
+    extractionQuality,
+    parsedProfile: extractionQuality === "unreadable" ? null : parseCvTextToProfile(extractedText),
+    avEngine: av.engine,
+    pageCount: sandbox.pageCount ?? 1,
+    cdrApplied: cdr.cdrApplied,
+    cleanPdfBuffer: cdr.buffer,
   };
 }
 
@@ -327,22 +405,18 @@ export function redactPiiForAi(
 ): { redactedText: string; sourceTextHash: string } {
   let text = rawText;
 
-  // Strip email addresses
   text = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]");
 
-  // Strip international & Nigerian phone numbers
   text = text.replace(/(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3,4}\)?[\s.-]?){2,3}\d{3,4}/g, (m) => {
     const digits = m.replace(/\D/g, "");
     return digits.length >= 9 && digits.length <= 15 ? "[REDACTED_PHONE]" : m;
   });
 
-  // Strip demographic lines (age, DOB, gender, nationality, religion, marital status)
   text = text.replace(
     /^(?:\s*(?:date of birth|dob|age|gender|sex|nationality|state of origin|religion|marital status|passport|nin|bvn)\s*[:\-].*)$/gim,
     "[REDACTED_DEMOGRAPHIC]"
   );
 
-  // Strip candidate full name tokens (only multi-char name parts)
   if (candidate?.fullName) {
     const parts = candidate.fullName
       .split(/\s+/)

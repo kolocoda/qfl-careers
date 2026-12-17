@@ -12,6 +12,7 @@ import {
   Mail,
   BarChart3,
   Activity,
+  Shield,
   Settings,
   LogOut,
   ExternalLink,
@@ -43,6 +44,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/admin/communications", label: "Communications", icon: Mail, group: "ops", canView: (c) => c.canViewCommunications },
   { href: "/admin/reports", label: "Reports", icon: BarChart3, group: "ops", canView: (c) => c.canViewReports },
   { href: "/admin/pipeline", label: "Pipeline & Audit", icon: Activity, group: "ops", canView: (c) => c.canViewPipeline },
+  { href: "/admin/aegis", label: "AEGIS Security", icon: Shield, group: "ops", canView: (c) => c.canViewAegis },
   { href: "/admin/settings", label: "Settings & Privacy", icon: Settings, group: "ops", canView: (c) => c.canViewSettings },
 ];
 

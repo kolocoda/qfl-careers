@@ -1,30 +1,48 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { applications, auditLog, documents } from "@/db/schema";
+import { applications, documents } from "@/db/schema";
 import { requireStaffRequest, verifyPermission } from "@/lib/auth";
 import { getPrivateObject } from "@/lib/storage";
-import { sanitizeFilename } from "@/lib/documents";
-import { newId } from "@/lib/crypto";
-import { handleApiError, jsonOk } from "@/lib/http";
+import { MIME_PDF, sanitizeFilename } from "@/lib/documents";
+import { getClientIp, handleApiError, jsonOk } from "@/lib/http";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { trackCvDownloadExfiltration } from "@/lib/security/exfiltration";
+import { recordChainedAuditLog } from "@/services/security-events-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Authorised private CV download endpoint (PRD 12.2, 13.2 & A05, A10, EGM #6).
+ * Authorised private CV download endpoint (Phase 2.5 & Phase 4).
  * Enforces session, requisition assignment, canViewCv, scanStatus === 'clean', deletedAt IS NULL,
- * logs access in audit_log, and returns sandboxed no-store attachment headers.
+ * exfiltration velocity checks, hash-chained audit trail, and sandboxed PDF headers.
  */
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const ip = getClientIp(req);
+  const ua = req.headers.get("user-agent");
   try {
     const { id: documentId } = await context.params;
     const { session } = await requireStaffRequest(req, {}, "document:download");
-    const db = await getDb();
 
+    const rl = checkRateLimit(`cv_dl:${session.userId}`, 30, 60_000, {
+      ip,
+      userId: session.userId,
+      path: req.nextUrl.pathname,
+      method: "GET",
+    });
+    if (!rl.allowed) {
+      return jsonOk(
+        { error: { code: "RATE_LIMITED", message: "Too many CV download requests. Please wait." } },
+        429,
+        { "Retry-After": String(rl.retryAfterSeconds) }
+      );
+    }
+
+    const db = await getDb();
     const docRows = await db
       .select()
       .from(documents)
@@ -48,7 +66,8 @@ export async function GET(
     await verifyPermission(
       session,
       { requireViewCv: true, requisitionId: app.requisitionId },
-      "document:download"
+      "document:download",
+      { ip, path: req.nextUrl.pathname, method: "GET" }
     );
 
     if (doc.scanStatus !== "clean") {
@@ -68,21 +87,24 @@ export async function GET(
       return jsonOk({ error: { code: "NOT_FOUND", message: "Stored file missing." } }, 404);
     }
 
-    await db.insert(auditLog).values({
-      id: newId("aud"),
+    trackCvDownloadExfiltration(session, doc.id, ip);
+
+    await recordChainedAuditLog({
       actorId: session.userId,
       actorRole: session.role,
       action: "document:download",
       entityType: "document",
       entityId: doc.id,
-      metadata: { applicationId: app.id, sizeBytes: doc.sizeBytes },
+      metadata: { applicationId: app.id, sizeBytes: doc.sizeBytes, cdrApplied: doc.cdrApplied },
+      ipAddress: ip,
+      userAgent: ua,
     });
 
-    const safeName = sanitizeFilename(doc.originalFilename);
+    const safeName = sanitizeFilename(doc.originalFilename).replace(/\.[^.]+$/, "") + ".pdf";
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
       headers: {
-        "Content-Type": doc.detectedMime,
+        "Content-Type": MIME_PDF,
         "Content-Disposition": `attachment; filename="${safeName}"`,
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "sandbox",
@@ -90,7 +112,6 @@ export async function GET(
       },
     });
   } catch (err) {
-    return handleApiError(err);
+    return handleApiError(err, req);
   }
 }
-

@@ -17,8 +17,10 @@ import {
 } from "@/services/application-ops-service";
 import { scheduleLocalWorkerDrain } from "@/services/worker-service";
 import { newId } from "@/lib/crypto";
-import { handleApiError, jsonOk } from "@/lib/http";
+import { getClientIp, handleApiError, jsonOk } from "@/lib/http";
 import { DomainError } from "@/services/jobs-service";
+import { parseStrictJson } from "@/lib/security/input-guard";
+import { recordChainedAuditLog } from "@/services/security-events-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -84,7 +86,10 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("invite_interest"),
     targetPostingId: z.string().min(1),
-  }),
+  }).strict(),
+  z.object({
+    action: z.literal("reveal_contact"),
+  }).strict(),
 ]);
 
 export async function POST(
@@ -94,7 +99,9 @@ export async function POST(
   try {
     const { id: applicationId } = await context.params;
     const { session } = await requireStaffRequest(req, {}, "application:action");
-    const parsed = actionSchema.parse(await req.json());
+    const parsed = await parseStrictJson(req, actionSchema, {
+      skipInjectionScanFields: ["body", "reason", "recommendation", "customMessage"],
+    });
 
     if (parsed.action === "stage") {
       const res = await transitionApplicationStage({
@@ -218,6 +225,28 @@ export async function POST(
         actor: session,
       });
       return jsonOk(res, 202);
+    }
+
+    if (parsed.action === "reveal_contact") {
+      const db = await getDb();
+      const rows = await db
+        .select({ requisitionId: applications.requisitionId })
+        .from(applications)
+        .where(and(eq(applications.id, applicationId), isNull(applications.deletedAt)))
+        .limit(1);
+      if (!rows[0]) throw new DomainError(404, "APPLICATION_NOT_FOUND", "Application not found.");
+      await verifyPermission(session, { requisitionId: rows[0].requisitionId }, "application:reveal_pii");
+      await recordChainedAuditLog({
+        actorId: session.userId,
+        actorRole: session.role,
+        action: "application:reveal_pii",
+        entityType: "application",
+        entityId: applicationId,
+        metadata: {},
+        ipAddress: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      return jsonOk({ revealed: true });
     }
 
     return jsonOk({ error: { code: "UNKNOWN_ACTION", message: "Unsupported action." } }, 400);

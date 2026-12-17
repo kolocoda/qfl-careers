@@ -75,6 +75,8 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
   );
 
   // Step 1: Your details
+  const [formStartedAtMs] = useState<number>(() => Date.now());
+  const [honeypotWebsite, setHoneypotWebsite] = useState("");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -150,7 +152,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
     if (!file) return;
     setUploadError(null);
     if (file.size > 5 * 1024 * 1024) {
-      setUploadError("File exceeds the 5 MB limit. Please upload a smaller PDF or DOCX.");
+      setUploadError("File exceeds the 5 MB limit. Please upload a smaller PDF.");
       return;
     }
 
@@ -167,7 +169,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
       });
       const json = await res.json();
       if (!res.ok) {
-        setUploadError(json?.error?.message || "Upload failed. Check that your file is a valid PDF or DOCX.");
+        setUploadError(json?.error?.message || "Upload failed. Check that your file is a valid PDF.");
         return;
       }
       setUploadedDoc({
@@ -207,7 +209,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
 
   const validateStep2 = (): boolean => {
     const errs: Record<string, string> = {};
-    if (!uploadedDoc) errs.documentId = "Please upload your CV (PDF or DOCX, up to 5 MB).";
+    if (!uploadedDoc) errs.documentId = "Please upload your CV (PDF, up to 5 MB).";
     if (shortNote.trim().length < 20) {
       errs.shortNote = "Please write at least 20 characters describing relevant experience and outcomes.";
     }
@@ -304,6 +306,8 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
             utmCampaign: searchParams.get("utm_campaign") || undefined,
           },
           interestInviteToken: searchParams.get("invite") || undefined,
+          website: honeypotWebsite || undefined,
+          formStartedAtMs,
         }),
       });
 
@@ -358,6 +362,19 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
 
   return (
     <form onSubmit={handleSubmit} noValidate className="application space-y-6">
+      {/* Accessible anti-bot honeypot — must remain empty */}
+      <div aria-hidden="true" className="sr-only">
+        <label htmlFor="applicant-website-hp">Leave this field empty</label>
+        <input
+          id="applicant-website-hp"
+          name="website"
+          type="text"
+          tabIndex={-1}
+          autoComplete="off"
+          value={honeypotWebsite}
+          onChange={(e) => setHoneypotWebsite(e.target.value)}
+        />
+      </div>
       {/* Header & Time Estimate */}
       <div className="form-intro">
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -375,7 +392,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
           {isInterest ? `Register interest: ${posting.title}` : `Apply: ${posting.title}`}
         </h1>
         <p className="mt-1.5 text-xs sm:text-sm text-slate-600">
-          Have your contact details, a PDF or DOCX CV (up to 5 MB) and a short note ready.
+          Have your contact details, a PDF CV (up to 5 MB) and a short note ready.
           {posting.questions.length > 0 && ` You’ll also answer ${posting.questions.length} role-specific question${posting.questions.length === 1 ? "" : "s"}.`} No account required.
         </p>
 
@@ -615,7 +632,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
           {/* CV Upload */}
           <div>
             <label htmlFor="cv-upload" className="block text-sm font-semibold text-slate-800">
-              CV / Resume (PDF or DOCX, max 5 MB) <span className="text-red-600">*</span>
+              CV / Resume (PDF, max 5 MB) <span className="text-red-600">*</span>
             </label>
             <p className="mt-0.5 text-xs text-slate-500">
               Uploaded directly to private encrypted storage and scanned before review. Do not include ID numbers or bank details.
@@ -638,7 +655,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
                   <input
                     id="cv-upload"
                     type="file"
-                    accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    accept=".pdf,application/pdf"
                     className="sr-only"
                     onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
                   />
@@ -648,7 +665,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
               <label className="mt-2.5 flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 px-4 py-7 text-center cursor-pointer hover:border-orange-400 hover:bg-orange-50/30 transition-colors">
                 <UploadCloud className="h-7 w-7 text-slate-400" aria-hidden="true" />
                 <span className="mt-2 text-sm font-semibold text-slate-800">
-                  {uploading ? "Uploading and validating file…" : "Tap or click to upload PDF or DOCX"}
+                  {uploading ? "Uploading and validating file…" : "Tap or click to upload PDF"}
                 </span>
                 <span className="mt-1 text-xs text-slate-500">Maximum 5 MB · Validated on server</span>
                 <input

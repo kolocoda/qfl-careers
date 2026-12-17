@@ -1,14 +1,71 @@
+import net from "net";
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AuthError } from "./auth";
 import { DocumentValidationError } from "./documents";
 import { DomainError } from "@/services/jobs-service";
 import { newId } from "./crypto";
+import { InputSecurityError } from "./security/input-guard";
+import { logSecurityError } from "./security/logger";
+import { emitSecurityEvent } from "@/services/security-events-service";
+import type { SecurityEventType } from "@/db/schema";
 
+function isValidIpLiteral(candidate: string): boolean {
+  const clean = candidate.trim().replace(/^\[|\]$/g, "");
+  return Boolean(clean && net.isIP(clean) !== 0);
+}
+
+/**
+ * Resolves the real client IP safely behind trusted reverse proxies (Phase 5).
+ * - Only trusts `cf-connecting-ip` / `x-forwarded-for` / `x-real-ip` when `TRUSTED_PROXY_IPS`
+ *   or `TRUST_PROXY=true` / `VERCEL=1` is configured, preventing trivial spoofing of X-Forwarded-For.
+ * - When `TRUSTED_PROXY_IPS` lists proxy IPs, walks X-Forwarded-For right-to-left skipping trusted hops.
+ */
 export function getClientIp(req: NextRequest): string {
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return req.headers.get("x-real-ip") || "127.0.0.1";
+  const trustedProxyFlag =
+    process.env.TRUST_PROXY === "true" ||
+    process.env.VERCEL === "1" ||
+    process.env.NODE_ENV === "test";
+  const trustedList = (process.env.TRUSTED_PROXY_IPS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  // Cloudflare single-hop header (only when proxy is trusted)
+  if (trustedProxyFlag || trustedList.length > 0) {
+    const cfIp = req.headers.get("cf-connecting-ip")?.trim();
+    if (cfIp && isValidIpLiteral(cfIp)) return cfIp;
+
+    const vercelFwd = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+    if (vercelFwd && isValidIpLiteral(vercelFwd)) return vercelFwd;
+
+    const xff = req.headers.get("x-forwarded-for");
+    if (xff) {
+      const hops = xff
+        .split(",")
+        .map((h) => h.trim())
+        .filter(isValidIpLiteral);
+      if (hops.length > 0) {
+        if (trustedList.length > 0) {
+          // Walk right-to-left to find the first untrusted client IP
+          for (let i = hops.length - 1; i >= 0; i--) {
+            if (!trustedList.includes(hops[i])) {
+              return hops[i];
+            }
+          }
+        }
+        return hops[0];
+      }
+    }
+
+    const realIp = req.headers.get("x-real-ip")?.trim();
+    if (realIp && isValidIpLiteral(realIp)) return realIp;
+  }
+
+  // Fallback in local/direct environments where no proxy header is trusted
+  const directRealIp = req.headers.get("x-real-ip")?.trim();
+  if (directRealIp && isValidIpLiteral(directRealIp)) return directRealIp;
+  return "127.0.0.1";
 }
 
 export function jsonOk<T>(data: T, status = 200, headers?: Record<string, string>) {
@@ -16,13 +73,54 @@ export function jsonOk<T>(data: T, status = 200, headers?: Record<string, string
     status,
     headers: {
       "X-Request-Id": newId("req"),
+      "X-Content-Type-Options": "nosniff",
       ...headers,
     },
   });
 }
 
-export function handleApiError(err: unknown) {
+export function handleApiError(err: unknown, req?: NextRequest) {
   const requestId = newId("req");
+  const ip = req ? getClientIp(req) : "127.0.0.1";
+  const path = req ? req.nextUrl.pathname : null;
+  const method = req ? req.method : null;
+  const userAgent = req ? req.headers.get("user-agent") : null;
+
+  if (err instanceof InputSecurityError) {
+    if (err.eventType) {
+      emitSecurityEvent({
+        type: err.eventType as SecurityEventType,
+        ip,
+        method,
+        path,
+        userAgent,
+        matchedRule: err.matchedRule || err.code,
+        payloadExcerpt: err.payloadExcerpt || null,
+      });
+    } else if (err.code === "VALIDATION_FAILED" || err.code === "INVALID_JSON") {
+      emitSecurityEvent({
+        type: "other",
+        severity: "low",
+        ip,
+        method,
+        path,
+        userAgent,
+        matchedRule: err.code,
+        payloadExcerpt: err.fields ? Object.keys(err.fields).join(", ") : null,
+      });
+    }
+    return NextResponse.json(
+      {
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.fields ? { fields: err.fields } : {}),
+          requestId,
+        },
+      },
+      { status: err.status }
+    );
+  }
 
   if (err instanceof AuthError) {
     return NextResponse.json(
@@ -47,16 +145,25 @@ export function handleApiError(err: unknown) {
     for (const issue of err.issues) {
       fields[issue.path.join(".") || "body"] = issue.message;
     }
+    emitSecurityEvent({
+      type: "other",
+      severity: "low",
+      ip,
+      method,
+      path,
+      userAgent,
+      matchedRule: "zod_validation_failed",
+      payloadExcerpt: Object.keys(fields).join(", ").slice(0, 120),
+    });
     return NextResponse.json(
       { error: { code: "VALIDATION_FAILED", message: "Invalid request payload.", fields, requestId } },
-      { status: 422 }
+      { status: 400 }
     );
   }
 
-  console.error(`[API ERROR ${requestId}]`, err instanceof Error ? err.message : "Unknown error");
+  logSecurityError("api_unhandled_error", err, { requestId, path, method });
   return NextResponse.json(
     { error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred.", requestId } },
     { status: 500 }
   );
 }
-

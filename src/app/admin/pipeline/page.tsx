@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { desc, eq } from "drizzle-orm";
 import { getServerStaffSession } from "@/lib/auth";
+import { getAdminCapabilities } from "@/lib/admin-capabilities";
 import { getDb } from "@/db/client";
 import { aiToolCalls, auditLog, outbox, users } from "@/db/schema";
 import { AdminShell } from "@/components/admin/AdminShell";
@@ -48,6 +49,7 @@ export default async function AdminPipelinePage() {
       .limit(80),
   ]);
 
+  const caps = getAdminCapabilities(session);
   return (
     <AdminShell session={session}>
       <PipelineClient
@@ -55,6 +57,7 @@ export default async function AdminPipelinePage() {
         audits={JSON.parse(JSON.stringify(audits))}
         toolCalls={JSON.parse(JSON.stringify(toolCallRows))}
         canOperate={session.role === "admin" || session.role === "recruiter"}
+        canViewAegis={caps.canViewAegis}
       />
     </AdminShell>
   );

@@ -30,7 +30,7 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-base font-bold text-slate-900">1. What we collect &amp; lawful basis</h2>
             <p className="mt-1">
-              We collect your contact details, city/country, availability, CV (PDF/DOCX), short note, role-specific answers, optional professional links and optional referee details. We process this information to evaluate your candidacy or expression of interest and take steps at your request prior to entering an employment contract, or based on your explicit consent where applicable (such as future-role contact).
+              We collect your contact details, city/country, availability, CV (PDF), short note, role-specific answers, optional professional links and optional referee details. We process this information to evaluate your candidacy or expression of interest and take steps at your request prior to entering an employment contract, or based on your explicit consent where applicable (such as future-role contact).
             </p>
           </section>
 

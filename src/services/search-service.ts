@@ -125,6 +125,14 @@ const QUICK_MENU_COMMANDS: QuickMenuCommand[] = [
     canView: (c) => c.canViewPipeline,
   },
   {
+    id: "cmd_aegis",
+    title: "Open AEGIS Security",
+    subtitle: "Threat events, blocked IPs, Step-Up OTP, security scans & staff activity",
+    href: "/admin/aegis",
+    keywords: ["aegis", "security", "threats", "blocked", "ip", "fraud", "scan", "stepup", "staff activity"],
+    canView: (c) => c.canViewAegis,
+  },
+  {
     id: "cmd_settings",
     title: "Open Settings & Privacy",
     subtitle: "Staff RBAC, AI models & pricing, quotas, and NDPA 2023 erasure",
@@ -185,6 +193,26 @@ export function getPermittedQuickMenu(session: StaffSession, query: string, limi
     })),
   };
 }
+
+const APPLICANT_ORDER_ALLOWLIST: Record<"relevance" | "recency", string> = {
+  relevance: "rank_score DESC, a.created_at DESC",
+  recency: "a.created_at DESC",
+};
+
+const CV_ORDER_ALLOWLIST: Record<"relevance" | "recency", string> = {
+  relevance: "rank_score DESC, d.created_at DESC",
+  recency: "d.created_at DESC",
+};
+
+const JOB_ORDER_ALLOWLIST: Record<"relevance" | "recency", string> = {
+  relevance: "rank_score DESC, r.updated_at DESC",
+  recency: "r.updated_at DESC",
+};
+
+const CATALOGUE_ORDER_ALLOWLIST: Record<"relevance" | "recency", string> = {
+  relevance: "rank_score DESC, rp.source_id ASC",
+  recency: "rp.updated_at DESC, rp.source_id ASC",
+};
 
 function sanitizeQuery(raw: string): string {
   return raw
@@ -355,10 +383,7 @@ export async function executeUniversalSearch(
         whereParts.push(`a.created_at <= $${params.length}::timestamptz`);
       }
 
-      const orderSql =
-        sort === "recency"
-          ? `a.created_at DESC`
-          : `rank_score DESC, a.created_at DESC`;
+      const orderSql = APPLICANT_ORDER_ALLOWLIST[sort] ?? APPLICANT_ORDER_ALLOWLIST.relevance;
 
       const countRows = await rawQuery<{ total: string }>(
         `SELECT COUNT(*)::text AS total
@@ -506,8 +531,7 @@ export async function executeUniversalSearch(
         counts.cvs = total;
 
         if (total > 0) {
-          const orderSql =
-            sort === "recency" ? `d.created_at DESC` : `rank_score DESC, d.created_at DESC`;
+          const orderSql = CV_ORDER_ALLOWLIST[sort] ?? CV_ORDER_ALLOWLIST.relevance;
           const listParams = [...params, limitPerGroup, offset];
           const rows = await rawQuery<{
             doc_id: string;
@@ -615,8 +639,7 @@ export async function executeUniversalSearch(
       counts.jobs = total;
 
       if (total > 0) {
-        const orderSql =
-          sort === "recency" ? `r.updated_at DESC` : `rank_score DESC, r.updated_at DESC`;
+        const orderSql = JOB_ORDER_ALLOWLIST[sort] ?? JOB_ORDER_ALLOWLIST.relevance;
         const listParams = [...params, limitPerGroup, offset];
         const rows = await rawQuery<{
           id: string;
@@ -707,7 +730,7 @@ export async function executeUniversalSearch(
     counts.catalogue = total;
 
     if (total > 0) {
-      const orderSql = sort === "recency" ? `rp.updated_at DESC` : `rank_score DESC, rp.source_id ASC`;
+      const orderSql = CATALOGUE_ORDER_ALLOWLIST[sort] ?? CATALOGUE_ORDER_ALLOWLIST.relevance;
       const listParams = [...params, limitPerGroup, offset];
       const rows = await rawQuery<{
         id: string;

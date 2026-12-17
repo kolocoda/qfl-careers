@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Play, RotateCcw, Activity, Shield, Wrench } from "lucide-react";
 
@@ -44,11 +45,13 @@ export function PipelineClient({
   audits,
   toolCalls = [],
   canOperate,
+  canViewAegis = false,
 }: {
   jobs: OutboxRow[];
   audits: AuditRow[];
   toolCalls?: AiToolCallRow[];
   canOperate: boolean;
+  canViewAegis?: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -109,7 +112,15 @@ export function PipelineClient({
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Processing Pipeline &amp; Audit Log</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Transactional outbox queue (malware scan, CV extraction, AI rubric evaluation, email delivery, storage purge) and immutable security audit trail.
+            Transactional outbox queue (malware scan, CV extraction, AI rubric evaluation, email delivery, storage purge) and business audit trail.
+            {canViewAegis && (
+              <>
+                {" "}
+                <Link href="/admin/aegis" className="font-semibold text-orange-700 hover:underline">
+                  View cyberattack telemetry &amp; blocked IPs in AEGIS Security →
+                </Link>
+              </>
+            )}
           </p>
         </div>
         {canOperate && (

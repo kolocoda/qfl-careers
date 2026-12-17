@@ -1,7 +1,9 @@
 import { NextRequest } from "next/server";
+import { z } from "zod";
 import { requireStaffRequest } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { handleApiError, jsonOk } from "@/lib/http";
+import { getClientIp, handleApiError, jsonOk } from "@/lib/http";
+import { parseStrictQuery } from "@/lib/security/input-guard";
 import {
   executeUniversalSearch,
   saveRecentSearch,
@@ -20,12 +22,33 @@ const ALLOWED_TYPES = new Set<SearchGroupType>([
   "pos_interest",
 ]);
 
+const searchQuerySchema = z
+  .object({
+    q: z.string().max(160).optional(),
+    types: z.string().max(120).optional(),
+    limit: z.coerce.number().int().min(1).max(50).optional(),
+    cursor: z.coerce.number().int().min(0).max(5000).optional(),
+    sort: z.enum(["relevance", "recency"]).optional(),
+    status: z.string().max(40).optional(),
+    department: z.string().max(120).optional(),
+    from: z.string().max(40).optional(),
+    to: z.string().max(40).optional(),
+    saveHistory: z.enum(["true", "false"]).optional(),
+  })
+  .strict();
+
 export async function GET(req: NextRequest) {
   try {
     const { session } = await requireStaffRequest(req, {}, "search:query");
+    const ip = getClientIp(req);
 
     // Per-user search rate limit (60 requests/min)
-    const rl = checkRateLimit(`search:${session.userId}`, 60, 60_000);
+    const rl = checkRateLimit(`search:${session.userId}`, 60, 60_000, {
+      ip,
+      userId: session.userId,
+      path: req.nextUrl.pathname,
+      method: "GET",
+    });
     if (!rl.allowed) {
       return jsonOk(
         { error: { code: "RATE_LIMITED", message: "Too many search requests. Please wait a moment." } },
@@ -34,45 +57,36 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const sp = req.nextUrl.searchParams;
-    const q = sp.get("q") || "";
-    const typesParam = sp.get("types") || "";
+    const parsed = parseStrictQuery(req, searchQuerySchema);
+    const q = parsed.q || "";
+    const typesParam = parsed.types || "";
     const types = typesParam
       .split(",")
       .map((t) => t.trim() as SearchGroupType)
       .filter((t) => ALLOWED_TYPES.has(t));
 
-    const limit = sp.get("limit") ? Number(sp.get("limit")) : 5;
-    const cursor = sp.get("cursor") ? Number(sp.get("cursor")) : 0;
-    const sort = sp.get("sort") === "recency" ? "recency" : "relevance";
-    const status = sp.get("status") || undefined;
-    const department = sp.get("department") || undefined;
-    const from = sp.get("from") || undefined;
-    const to = sp.get("to") || undefined;
-    const saveHistory = sp.get("saveHistory") === "true";
-
     const data = await executeUniversalSearch(session, {
       q,
       types: types.length > 0 ? types : undefined,
-      limitPerGroup: Number.isFinite(limit) ? limit : 5,
-      cursor: Number.isFinite(cursor) ? cursor : 0,
-      sort,
-      status,
-      department,
-      from,
-      to,
+      limitPerGroup: parsed.limit ?? 5,
+      cursor: parsed.cursor ?? 0,
+      sort: parsed.sort ?? "relevance",
+      status: parsed.status || undefined,
+      department: parsed.department || undefined,
+      from: parsed.from || undefined,
+      to: parsed.to || undefined,
     });
 
-    if (saveHistory && data.query.length >= 2) {
+    if (parsed.saveHistory === "true" && data.query.length >= 2) {
       const filters: Record<string, string> = {};
       if (typesParam) filters.types = typesParam;
-      if (status) filters.status = status;
-      if (department) filters.department = department;
+      if (parsed.status) filters.status = parsed.status;
+      if (parsed.department) filters.department = parsed.department;
       await saveRecentSearch(session.userId, data.query, filters);
     }
 
     return jsonOk(data);
   } catch (err) {
-    return handleApiError(err);
+    return handleApiError(err, req);
   }
 }
