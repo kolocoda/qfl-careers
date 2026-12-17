@@ -5,17 +5,21 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, AlertCircle } from "lucide-react";
 
-const DEMO_ACCOUNTS = [
-  { label: "Admin", email: "admin@quantumforgelabs.com", pass: "QflAdmin2026!" },
-  { label: "Recruiter", email: "recruiter@quantumforgelabs.com", pass: "QflRecruit2026!" },
-  { label: "Hiring Manager", email: "hiring@quantumforgelabs.com", pass: "QflHiring2026!" },
-  { label: "Reviewer (No CV)", email: "reviewer@quantumforgelabs.com", pass: "QflReview2026!" },
-];
+const SHOW_DEMO_QUICK_FILL = process.env.NODE_ENV !== "production";
+
+const DEMO_ACCOUNTS = SHOW_DEMO_QUICK_FILL
+  ? [
+      { label: "Admin", email: "admin@quantumforgelabs.com", pass: "QflAdmin2026!" },
+      { label: "Recruiter", email: "recruiter@quantumforgelabs.com", pass: "QflRecruit2026!" },
+      { label: "Hiring Manager", email: "hiring@quantumforgelabs.com", pass: "QflHiring2026!" },
+      { label: "Reviewer (No CV)", email: "reviewer@quantumforgelabs.com", pass: "QflReview2026!" },
+    ]
+  : [];
 
 export default function AdminLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("admin@quantumforgelabs.com");
-  const [password, setPassword] = useState("QflAdmin2026!");
+  const [email, setEmail] = useState(SHOW_DEMO_QUICK_FILL ? "admin@quantumforgelabs.com" : "");
+  const [password, setPassword] = useState(SHOW_DEMO_QUICK_FILL ? "QflAdmin2026!" : "");
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaCode, setMfaCode] = useState("");
   const [loading, setLoading] = useState(false);
@@ -128,26 +132,28 @@ export default function AdminLoginPage() {
           </button>
         </form>
 
-        <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Local Prototype Accounts (Quick Fill)
-          </p>
-          <div className="mt-2 grid grid-cols-2 gap-1.5">
-            {DEMO_ACCOUNTS.map((acc) => (
-              <button
-                key={acc.email}
-                type="button"
-                onClick={() => {
-                  setEmail(acc.email);
-                  setPassword(acc.pass);
-                }}
-                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:border-orange-300 hover:text-orange-700"
-              >
-                {acc.label}
-              </button>
-            ))}
+        {SHOW_DEMO_QUICK_FILL && (
+          <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Local Prototype Accounts (Quick Fill)
+            </p>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              {DEMO_ACCOUNTS.map((acc) => (
+                <button
+                  key={acc.email}
+                  type="button"
+                  onClick={() => {
+                    setEmail(acc.email);
+                    setPassword(acc.pass);
+                  }}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:border-orange-300 hover:text-orange-700"
+                >
+                  {acc.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="mt-5 text-center">
           <Link href="/" className="text-xs font-medium text-slate-500 hover:text-slate-900">

@@ -18,11 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
@@ -33,17 +31,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Fail on high/critical vulnerabilities
         run: pnpm audit --audit-level=high
       - name: Generate CycloneDX SBOM
-        run: npx -y @cyclonedx/cyclonedx-npm --output-file sbom.cdx.json --omit dev
+        run: npx -y @cyclonedx/cdxgen -t js -o sbom.cdx.json --no-recurse
       - uses: actions/upload-artifact@v4
         with:
           name: sbom-cyclonedx

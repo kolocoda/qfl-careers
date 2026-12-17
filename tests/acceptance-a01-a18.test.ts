@@ -1274,16 +1274,25 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     expect(await db.select().from(evaluations).where(eq(evaluations.applicationId, app.id))).toHaveLength(0);
 
     // Postgres trigger MUST block any late child insert against deleted application!
-    await expect(
-      db.insert(evaluations).values({
+    let lateInsertErr: unknown = null;
+    try {
+      await db.insert(evaluations).values({
         id: newId("eval"),
         applicationId: app.id,
         rubricVersionId: (await db.select().from(rubricVersions))[0].id,
         status: "completed",
         modelName: "qfl-evidence-evaluator-v1",
         promptVersion: "2026-12-15.1",
-      })
-    ).rejects.toThrow(/deleted application/i);
+      });
+    } catch (err) {
+      lateInsertErr = err;
+    }
+    expect(lateInsertErr).toBeTruthy();
+    const errText =
+      (lateInsertErr as { cause?: { message?: string }; message?: string })?.cause?.message ||
+      (lateInsertErr as { message?: string })?.message ||
+      String(lateInsertErr);
+    expect(errText).toMatch(/deleted application/i);
   });
 
   it("A17: Rejecting requires reason, suppresses queued interview email, never auto-sends rejection", async () => {

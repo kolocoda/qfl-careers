@@ -150,7 +150,11 @@ export async function getRuntimeVersionsInventory(): Promise<RuntimeVersionInfo[
     // fallback
   }
 
-  const redisConfigured = Boolean(process.env.UPSTASH_REDIS_REST_URL?.trim() || process.env.REDIS_URL?.trim());
+  const redisConfigured = Boolean(
+    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+      process.env.KV_REST_API_URL?.trim() ||
+      process.env.REDIS_URL?.trim()
+  );
 
   return [
     {
@@ -373,7 +377,9 @@ export async function evaluateSecurityPosture(): Promise<{
     env === "production" &&
     (!process.env.INTERNAL_WORKER_SECRET ||
       process.env.INTERNAL_WORKER_SECRET.includes("change-in-prod"));
-  const redisEnabled = Boolean(process.env.UPSTASH_REDIS_REST_URL?.trim());
+  const redisEnabled = Boolean(
+    process.env.UPSTASH_REDIS_REST_URL?.trim() || process.env.KV_REST_API_URL?.trim()
+  );
   const nodeMajor = Number(process.version.replace(/^v/, "").split(".")[0] || 20);
 
   const checks: PostureCheckItem[] = [

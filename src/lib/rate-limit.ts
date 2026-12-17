@@ -91,8 +91,16 @@ export async function checkRateLimitAsync(
   windowMs: number,
   meta?: RateLimitOptions
 ): Promise<{ allowed: boolean; retryAfterSeconds: number; remaining: number }> {
-  const restUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
-  const restToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  const restUrl = (
+    process.env.UPSTASH_REDIS_REST_URL ||
+    process.env.KV_REST_API_URL ||
+    ""
+  ).trim();
+  const restToken = (
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    process.env.KV_REST_API_TOKEN ||
+    ""
+  ).trim();
   if (restUrl && restToken && process.env.DISABLE_RATE_LIMIT !== "true") {
     try {
       const ttlSec = Math.max(1, Math.ceil(windowMs / 1000));

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "db:migrate": "tsx src/db/run-migrate.ts",
     "db:import": "tsx src/db/import-catalogue.ts",
+    "db:create-admin": "tsx src/db/create-admin.ts",
     "db:seed:demo": "tsx src/db/seed-demo.ts",
     "db:seed:aegis": "tsx src/db/seed-aegis-demo.ts",
     "test": "vitest run",
@@ -17,13 +18,15 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.2.17",
-    "drizzle-orm": "^0.38.3",
+    "@vercel/blob": "^2.9.0",
+    "@vercel/schedules": "^0.1.0",
+    "drizzle-orm": "^0.45.4",
     "lucide-react": "^0.469.0",
-    "next": "15.5.9",
+    "next": "15.5.31",
     "pg": "^8.13.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.0",
@@ -35,7 +38,16 @@
     "tailwindcss": "^4.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vitest": "^3.2.7"
+  },
+  "pnpm": {
+    "overrides": {
+      "sharp": ">=0.35.5",
+      "postcss": ">=8.5.18",
+      "tinypool": ">=2.1.2",
+      "vite": ">=6.4.6",
+      "zod": ">=4.6.7"
+    }
   },
   "packageManager": "pnpm@10.24.0+sha512.01ff8ae71b4419903b65c60fb2dc9d34cf8bb6e06d03bde112ef38f7a34d6904c424ba66bea5cdcf12890230bf39f9580473140ed9c946fef328b6e5238a345a"
 }

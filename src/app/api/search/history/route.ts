@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
 
 const postSchema = z.object({
   query: z.string().min(2).max(140),
-  filters: z.record(z.string()).optional(),
+  filters: z.record(z.string(), z.string()).optional(),
 });
 
 export async function POST(req: NextRequest) {
