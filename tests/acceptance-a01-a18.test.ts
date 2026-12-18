@@ -985,7 +985,7 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
       postingVersionId: role.postingVersionId,
       attemptId: attBlank.attemptId,
       attemptToken: attBlank.attemptToken,
-      idempotencyKey: "idem_a12_blank",
+      idempotencyKey: newId("idem"),
       documentId: blankDoc.documentId,
       fullName: "Blank Scan Candidate",
       email: "blank@example.com",

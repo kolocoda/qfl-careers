@@ -1,0 +1,5 @@
+# Historical test fixtures only. Both are generated at runtime in current tests.
+# Staff passkey rotation with an example.invalid account.
+af7d5f1e3745dddbeeccd6d101b3351ca8646b5b:tests/staff-passkeys.test.ts:generic-api-key:17
+# A12 blank CV submission idempotency key.
+46ccb399851806dad75bbe56db52f78e2825f1ff:tests/acceptance-a01-a18.test.ts:generic-api-key:890

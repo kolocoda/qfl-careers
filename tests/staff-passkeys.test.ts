@@ -5,7 +5,7 @@ import { auditLog, emailMessages, outbox, staffPasskeys, users } from "@/db/sche
 import { processOutboxBatch } from "@/services/worker-service";
 import { resolveSessionFromToken, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { SETUP_COOKIE } from "@/lib/passkey-origin";
-import { hashPassword, verifyPassword } from "@/lib/crypto";
+import { hashPassword, randomToken, verifyPassword } from "@/lib/crypto";
 import { POST as login } from "@/app/api/v1/pro-admin/auth/login/route";
 import { POST as passkey } from "@/app/api/v1/pro-admin/auth/passkey/route";
 import { POST as ops } from "@/app/api/v1/pro-admin/ops/route";
@@ -13,8 +13,8 @@ import { readCookie, request, testKey } from "./passkey-fixture";
 
 const email = "onboarding@example.invalid";
 const owner = { id: "owner", email: "owner@example.invalid", name: "Workspace owner", role: "admin" };
-const original = "First-Moonbeam-91582";
-const password = "Second-Moonbeam-52761";
+const original = randomToken(16);
+const password = randomToken(16);
 const setup = (body: object) => login(request(body, "", "auth/login"));
 const manage = (body: object, cookie: string) => ops(request(body, cookie, "ops"));
 const token = (cookie: string) => cookie.split("=")[1];
