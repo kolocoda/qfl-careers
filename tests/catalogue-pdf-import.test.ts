@@ -31,7 +31,7 @@ describe("Catalogue PDF Job Description Upload & Auto-Extraction", () => {
     const adminId = newId("usr");
     await db.insert(users).values({
       id: adminId,
-      email: "admin-jd@quantumforgelabs.com",
+      email: "admin-jd@wicrypt.com",
       name: "Admin JD",
       role: "admin",
       passwordHash: hashPassword("StrongPass!2026J"),
@@ -43,7 +43,7 @@ describe("Catalogue PDF Job Description Upload & Auto-Extraction", () => {
     const actor = {
       sessionId: "sess_jd",
       userId: adminId,
-      email: "admin-jd@quantumforgelabs.com",
+      email: "admin-jd@wicrypt.com",
       name: "Admin JD",
       role: "admin" as const,
       canPublish: true,

@@ -6,6 +6,7 @@ import {
   SESSION_COOKIE_NAME,
 } from "@/lib/auth";
 import { handleApiError } from "@/lib/http";
+import { buildCsrfCookieOptions } from "@/lib/security/csrf";
 
 export const runtime = "nodejs";
 
@@ -16,9 +17,14 @@ export async function POST(req: NextRequest) {
     if (token) {
       await revokeSessionByToken(token);
     }
-    const res = NextResponse.json({ ok: true });
+    const res = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     res.cookies.set({
       ...buildSessionCookieOptions(new Date(0)),
+      value: "",
+      maxAge: 0,
+    });
+    res.cookies.set({
+      ...buildCsrfCookieOptions(),
       value: "",
       maxAge: 0,
     });

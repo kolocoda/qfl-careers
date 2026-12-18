@@ -72,6 +72,9 @@ export function maskSecretTokensInText(text: string, templateName?: string): str
   if (templateName === "admin_mfa_code" || templateName === "aegis_stepup_otp") {
     return "[REDACTED_CODE]";
   }
+  if (templateName === "staff_invite" || templateName === "staff_reset") {
+    return "[REDACTED_TEMPORARY_PASSWORD]";
+  }
   return text
     .replace(/(\/reference\/)[A-Za-z0-9_-]{12,}/g, "$1[REDACTED_TOKEN]")
     .replace(/([?&](?:verify|invite)=)[A-Za-z0-9_-]{12,}/g, "$1[REDACTED_TOKEN]");

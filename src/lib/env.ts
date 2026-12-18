@@ -57,7 +57,7 @@ export function getAppEnv(): "development" | "preview" | "production" {
 }
 
 export function getEmailFrom(): string {
-  return process.env.EMAIL_FROM || "Quantum Forge Labs Careers <careers@quantumforgelabs.com>";
+  return process.env.EMAIL_FROM || "Quantum Forge Labs Careers <careers@wicrypt.com>";
 }
 
 export function getSecurityAlertFrom(): string {
@@ -86,7 +86,7 @@ export function getDefaultAegisAutonomyMode(): "off" | "suggest_only" | "auto_lo
 }
 
 export function getEmailReplyTo(): string {
-  return process.env.EMAIL_REPLY_TO || "careers-support@quantumforgelabs.com";
+  return process.env.EMAIL_REPLY_TO || "careers-support@wicrypt.com";
 }
 
 export function isEmailTestSinkOnly(): boolean {

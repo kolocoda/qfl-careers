@@ -161,7 +161,7 @@ function renderBlock(block: EmailBlock, origin: string): { html: string; text: s
     text: `${label}\n${value}`,
     html: `<div class="rule" style="margin:24px 0;border-top:${rule};border-bottom:${rule};padding:16px 0 18px">
       <div class="muted" style="font-size:14px;line-height:20px;color:#50575e;margin-bottom:6px">${escape(label)}</div>
-      <div style="font:600 ${otp ? "36px/44px" : "20px/28px"} ${mono};letter-spacing:${otp ? "5px" : "0"};user-select:all">${escape(value)}</div></div>`,
+      <div style="font:600 ${otp ? "36px/44px" : "20px/28px"} ${mono};letter-spacing:${otp ? "5px" : "0"};word-break:break-all;overflow-wrap:anywhere;user-select:all">${escape(value)}</div></div>`,
   };
 }
 

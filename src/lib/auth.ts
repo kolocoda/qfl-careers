@@ -9,13 +9,21 @@ import { verifyCsrfProtection } from "./security/csrf";
 import { emitSecurityEvent, isIpBlocked } from "@/services/security-events-service";
 
 export const SESSION_COOKIE_NAME = "qfl_staff_session";
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12h absolute timeout
-const SESSION_IDLE_TIMEOUT_MS = Number(process.env.SESSION_IDLE_TIMEOUT_MIN || 30) * 60 * 1000;
+export const SESSION_TTL_MS = 60 * 60 * 1000; // 1h default web token lifetime
+export const SESSION_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000; // 24h absolute ceiling across refreshes
+
+export function getSessionIdleTimeoutMs(): number {
+  const raw = process.env.SESSION_TOKEN_TTL_MIN ?? process.env.SESSION_IDLE_TIMEOUT_MIN;
+  const parsed = Number(raw);
+  const mins = Number.isFinite(parsed) && parsed > 0 ? Math.min(720, Math.max(5, Math.round(parsed))) : 60;
+  return mins * 60 * 1000;
+}
 
 export type StaffRole = "admin" | "recruiter" | "hiring_manager" | "reviewer";
 
 export interface StaffSession {
   sessionId: string;
+  passkeyId?: string | null;
   userId: string;
   email: string;
   name: string;
@@ -33,6 +41,10 @@ export interface StaffSession {
   canViewAegis?: boolean;
   canManageAegis?: boolean;
   stepupVerifiedUntil?: string | null;
+  sessionExpiresAt?: string;
+  sessionAbsoluteExpiresAt?: string;
+  sessionIdleTimeoutMs?: number;
+  sessionBoundedBy?: "idle" | "absolute";
   mfaVerified: boolean;
 }
 
@@ -59,7 +71,7 @@ export async function createStaffSession(
   const tokenHash = sha256(token);
   const sessionId = newId("sess");
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  const expiresAt = new Date(now.getTime() + getSessionIdleTimeoutMs());
 
   await db.insert(sessions).values({
     id: sessionId,
@@ -98,7 +110,43 @@ export async function revokeAllSessionsForUser(userId: string): Promise<void> {
     .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
 }
 
-export async function resolveSessionFromToken(token: string | undefined): Promise<StaffSession | null> {
+export function computeEffectiveSessionTiming(
+  expiresAt: Date,
+  createdAt: Date,
+  now = new Date()
+): {
+  effectiveExpiresAt: string;
+  absoluteExpiresAt: string;
+  remainingMs: number;
+  idleRemainingMs: number;
+  absoluteRemainingMs: number;
+  boundedBy: "idle" | "absolute";
+  idleTimeoutMs: number;
+  serverNow: string;
+} {
+  const tokenTtlMs = getSessionIdleTimeoutMs();
+  const absExpiresMs = createdAt.getTime() + SESSION_MAX_LIFETIME_MS;
+  const tokenExpiresMs = expiresAt.getTime();
+  const nowMs = now.getTime();
+  const boundedBy: "idle" | "absolute" = absExpiresMs <= tokenExpiresMs ? "absolute" : "idle";
+  const effectiveExpiresMs = Math.min(absExpiresMs, tokenExpiresMs);
+  const remainingMs = Math.max(0, effectiveExpiresMs - nowMs);
+  return {
+    effectiveExpiresAt: new Date(effectiveExpiresMs).toISOString(),
+    absoluteExpiresAt: new Date(absExpiresMs).toISOString(),
+    remainingMs,
+    idleRemainingMs: remainingMs,
+    absoluteRemainingMs: Math.max(0, absExpiresMs - nowMs),
+    boundedBy,
+    idleTimeoutMs: tokenTtlMs,
+    serverNow: now.toISOString(),
+  };
+}
+
+export async function resolveSessionFromToken(
+  token: string | undefined,
+  options?: { touchLastActive?: boolean }
+): Promise<StaffSession | null> {
   if (!token) return null;
   const db = await getDb();
   const tokenHash = sha256(token);
@@ -107,8 +155,11 @@ export async function resolveSessionFromToken(token: string | undefined): Promis
   const rows = await db
     .select({
       sessionId: sessions.id,
+      passkeyId: sessions.passkeyId,
       mfaVerifiedAt: sessions.mfaVerifiedAt,
       lastActiveAt: sessions.lastActiveAt,
+      expiresAt: sessions.expiresAt,
+      createdAt: sessions.createdAt,
       stepupVerifiedUntil: sessions.stepupVerifiedUntil,
       userId: users.id,
       email: users.email,
@@ -145,8 +196,8 @@ export async function resolveSessionFromToken(token: string | undefined): Promis
   if (!row || !row.isActive) return null;
   if (!row.mfaVerifiedAt) return null;
 
-  // Enforce idle session timeout
-  if (row.lastActiveAt && now.getTime() - row.lastActiveAt.getTime() > SESSION_IDLE_TIMEOUT_MS) {
+  // Enforce 24h absolute lifetime ceiling across refreshes
+  if (now.getTime() >= row.createdAt.getTime() + SESSION_MAX_LIFETIME_MS) {
     await db
       .update(sessions)
       .set({ revokedAt: now })
@@ -155,8 +206,10 @@ export async function resolveSessionFromToken(token: string | undefined): Promis
     return null;
   }
 
-  // Throttled last_active_at heartbeat (at most once per 60s) so Staff Activity "Last seen" stays accurate
-  if (!row.lastActiveAt || now.getTime() - row.lastActiveAt.getTime() > 60_000) {
+  const shouldTouch = options?.touchLastActive !== false;
+  // Throttled last_active_at heartbeat (at most once per 60s) for audit/last-seen telemetry only;
+  // token expiresAt is NEVER auto-extended unless explicitly refreshed.
+  if (shouldTouch && (!row.lastActiveAt || now.getTime() - row.lastActiveAt.getTime() > 60_000)) {
     await db
       .update(sessions)
       .set({ lastActiveAt: now })
@@ -164,8 +217,11 @@ export async function resolveSessionFromToken(token: string | undefined): Promis
       .catch(() => {});
   }
 
+  const timing = computeEffectiveSessionTiming(row.expiresAt, row.createdAt, now);
+
   return {
     sessionId: row.sessionId,
+    passkeyId: row.passkeyId ?? null,
     userId: row.userId,
     email: row.email,
     name: row.name,
@@ -186,7 +242,67 @@ export async function resolveSessionFromToken(token: string | undefined): Promis
       row.stepupVerifiedUntil && row.stepupVerifiedUntil > now
         ? row.stepupVerifiedUntil.toISOString()
         : null,
+    sessionExpiresAt: timing.effectiveExpiresAt,
+    sessionAbsoluteExpiresAt: timing.absoluteExpiresAt,
+    sessionIdleTimeoutMs: timing.idleTimeoutMs,
+    sessionBoundedBy: timing.boundedBy,
     mfaVerified: Boolean(row.mfaVerifiedAt),
+  };
+}
+
+export async function refreshStaffSession(sessionId: string, userId: string) {
+  const db = await getDb();
+  const now = new Date();
+  const tokenTtlMs = getSessionIdleTimeoutMs();
+
+  const [existing] = await db
+    .select({
+      id: sessions.id,
+      createdAt: sessions.createdAt,
+      expiresAt: sessions.expiresAt,
+      revokedAt: sessions.revokedAt,
+    })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        eq(sessions.userId, userId),
+        isNull(sessions.revokedAt),
+        gt(sessions.expiresAt, now)
+      )
+    )
+    .limit(1);
+
+  if (!existing || now.getTime() >= existing.createdAt.getTime() + SESSION_MAX_LIFETIME_MS) {
+    throw new AuthError(401, "SESSION_EXPIRED", "Your session has expired. Please sign in again.");
+  }
+
+  const nextExpiresMs = Math.min(
+    now.getTime() + tokenTtlMs,
+    existing.createdAt.getTime() + SESSION_MAX_LIFETIME_MS
+  );
+  const nextExpiresAt = new Date(nextExpiresMs);
+
+  const [updated] = await db
+    .update(sessions)
+    .set({ expiresAt: nextExpiresAt, lastActiveAt: now })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        eq(sessions.userId, userId),
+        isNull(sessions.revokedAt),
+        gt(sessions.expiresAt, now)
+      )
+    )
+    .returning();
+
+  if (!updated) {
+    throw new AuthError(401, "SESSION_EXPIRED", "Your session has expired. Please sign in again.");
+  }
+
+  return {
+    timing: computeEffectiveSessionTiming(updated.expiresAt, updated.createdAt, now),
+    expiresAt: updated.expiresAt,
   };
 }
 
@@ -385,7 +501,8 @@ export async function verifyPermission(
 export async function requireStaffRequest(
   req: NextRequest,
   check: PermissionCheck = {},
-  actionName = "api"
+  actionName = "api",
+  options?: { touchLastActive?: boolean }
 ): Promise<{ session: StaffSession; assignmentCvAllowed: boolean }> {
   const ip =
     req.headers.get("cf-connecting-ip")?.trim() ||
@@ -403,7 +520,7 @@ export async function requireStaffRequest(
   const authHeader = req.headers.get("authorization");
   const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
 
-  const session = await resolveSessionFromToken(cookieToken || bearerToken);
+  const session = await resolveSessionFromToken(cookieToken || bearerToken, options);
   if (!session) {
     await recordAuthFailure(null, "anonymous", actionName, check.requisitionId || "global", "unauthenticated", {
       ip,

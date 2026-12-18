@@ -5,7 +5,7 @@ import { auditLog, emailMessages, outbox, staffPasskeys, users } from "@/db/sche
 import { processOutboxBatch } from "@/services/worker-service";
 import { resolveSessionFromToken, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { SETUP_COOKIE } from "@/lib/passkey-origin";
-import { hashPassword, randomToken, verifyPassword } from "@/lib/crypto";
+import { hashPassword, randomToken, sha256, verifyPassword } from "@/lib/crypto";
 import { POST as login } from "@/app/api/v1/pro-admin/auth/login/route";
 import { POST as passkey } from "@/app/api/v1/pro-admin/auth/passkey/route";
 import { POST as ops } from "@/app/api/v1/pro-admin/ops/route";
@@ -95,6 +95,7 @@ describe("Staff setup and recovery", () => {
     expect(resetResponse.status).toBe(200);
     const replacement = (await resetResponse.json()).temporaryPassword;
     expect(replacement).not.toBe(temporary);
+    await processOutboxBatch();
     expect(await resolveSessionFromToken(token(active))).toBeNull();
     expect((await (await key.assertion())()).status).toBe(401);
     expect((await setup({ email, password, recoveryCode: recoveryCodes[0] })).status).toBe(401);
@@ -117,7 +118,7 @@ describe("Staff setup and recovery", () => {
     const [url, payload] = send.mock.calls[0];
     expect(url).toBe("https://api.resend.com/emails");
     expect(JSON.parse(payload.body).to).toEqual([email]);
-    expect(payload.body).not.toContain(temporary);
+    expect(payload.body).toContain(temporary);
     const [job] = await db.select().from(outbox).where(eq(outbox.topic, "send_email"));
     expect(job.status).toBe("failed");
     await db.update(outbox).set({ dueAt: new Date(0) }).where(eq(outbox.id, job.id));
@@ -146,9 +147,12 @@ describe("Staff setup and recovery", () => {
     const newKey = testKey(owner.id);
     expect((await newKey.register(recovery)).status).toBe(200);
     expect((await (await newKey.assertion())()).status).toBe(200);
-    const [entry] = await (await getDb()).select().from(staffPasskeys);
+    const db = await getDb();
+    const [entry] = await db.select().from(staffPasskeys);
+    const [updatedOwner] = await db.select({ recoveryHashes: users.recoveryHashes }).from(users).where(eq(users.id, owner.id));
     expect(entry.id).toBe(newKey.id);
-    expect(entry.recoveryHashes).not.toContain(recoveryCodes[0]);
+    expect(updatedOwner.recoveryHashes).not.toContain(sha256(recoveryCodes[0]));
+    expect(updatedOwner.recoveryHashes).toHaveLength(5);
   });
 
   it("expires restricted setup and rejects replayed enrolment cookies on newer requests", async () => {

@@ -27,7 +27,7 @@ import { executeAuthorisedPrivacyDeletion } from "@/services/privacy-service";
 import { DomainError } from "@/services/jobs-service";
 import { getClientIp, handleApiError, jsonOk } from "@/lib/http";
 import { parseStrictJson, parseStrictQuery } from "@/lib/security/input-guard";
-import { clearSetup, createStaffAccount, endAccess, queueStaffNotice, removePasskey, temporaryAccess } from "@/services/staff-access";
+import { clearSetup, createStaffAccount, endAccess, queueStaffNotice, removeAllPasskeys, temporaryAccess } from "@/services/staff-access";
 import { scheduleLocalWorkerDrain } from "@/services/worker-service";
 import { requireStepUp } from "@/services/stepup-service";
 import { recordChainedAuditLog } from "@/services/security-events-service";
@@ -378,7 +378,7 @@ export async function POST(req: NextRequest) {
         canManageAegis: parsed.role === "admin",
         isActive: true,
         invitedBy: session.userId,
-      });
+      }, access.handoff.temporaryPassword);
       await recordChainedAuditLog({
         actorId: session.userId,
         actorRole: session.role,
@@ -401,8 +401,8 @@ export async function POST(req: NextRequest) {
         if (!staff?.isActive) throw new DomainError(409, "STAFF_INACTIVE", "Select an active staff account.");
         await tx.update(users).set(access.fields).where(eq(users.id, staff.id));
         await endAccess(tx, staff.id);
-        await removePasskey(tx, staff);
-        await queueStaffNotice(tx, staff, "staff_reset");
+        await removeAllPasskeys(tx, staff);
+        await queueStaffNotice(tx, staff, "staff_reset", access.handoff.temporaryPassword);
         return staff.email;
       });
       scheduleLocalWorkerDrain();

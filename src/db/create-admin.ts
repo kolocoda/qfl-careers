@@ -30,7 +30,7 @@ loadDotEnvLocalIfPresent();
  * and a single Super Admin account (idempotent by email).
  *
  * Usage:
- *   ADMIN_EMAIL="admin@quantumforgelabs.com" \
+ *   ADMIN_EMAIL="admin@wicrypt.com" \
  *   ADMIN_NAME="Super Admin" \
  *   ADMIN_PASSWORD="<strong-password>" \
  *   pnpm db:create-admin
@@ -45,7 +45,7 @@ async function main() {
   const password = process.env.ADMIN_PASSWORD || randomToken(16);
 
   if (!email || !email.includes("@")) {
-    throw new Error("ADMIN_EMAIL is required (e.g. ADMIN_EMAIL=admin@quantumforgelabs.com).");
+    throw new Error("ADMIN_EMAIL is required (e.g. ADMIN_EMAIL=admin@wicrypt.com).");
   }
   const pwCheck = validateNewPassword(password, email);
   if (!pwCheck.valid) {
@@ -62,7 +62,7 @@ async function main() {
     ["ai_monthly_budget_cents", 50000],
     ["ai_per_app_token_limit", 12000],
     ["vendor_brief_public_enabled", false],
-    ["support_email", process.env.EMAIL_REPLY_TO || "careers-support@quantumforgelabs.com"],
+    ["support_email", process.env.EMAIL_REPLY_TO || "careers-support@wicrypt.com"],
   ];
   for (const [key, value] of defaultSettings) {
     await db.insert(systemSettings).values({ key, value }).onConflictDoNothing();
@@ -105,7 +105,7 @@ async function main() {
       canViewAllAiUsage: true,
       canViewAegis: true,
       canManageAegis: true,
-    });
+    }, password);
     console.log(`Created Super Admin account: ${email}`);
     console.log(invitation.message);
   }

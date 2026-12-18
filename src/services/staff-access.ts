@@ -9,7 +9,7 @@ import { sendQueuedInvitation } from "./worker-service";
 type Staff = Pick<typeof users.$inferSelect, "id" | "email" | "name" | "role">;
 type Notice = "staff_invite" | "staff_reset" | "password_changed" | "passkey_registered" | "passkey_removed" | "staff_recovery";
 
-export async function queueStaffNotice(tx: AppDb, staff: Staff, name: Notice) {
+export async function queueStaffNotice(tx: AppDb, staff: Staff, name: Notice, temporaryPassword?: string) {
   const id = newId("mail");
   const jobId = newId("obx");
   await tx.insert(emailMessages).values({
@@ -18,6 +18,7 @@ export async function queueStaffNotice(tx: AppDb, staff: Staff, name: Notice) {
       staffName: staff.name, role: staff.role === "admin" ? "Administrator" : staff.role.replaceAll("_", " "),
       loginUrl: getAppOrigin() + "/pro-admin/login",
       setupNote: staff.role === "admin" ? "Save your administrator recovery codes offline when they appear. You’ll only see them once." : "",
+      ...(temporaryPassword ? { temporaryPassword } : {}),
     }),
   });
   await tx.insert(outbox).values({
@@ -27,10 +28,10 @@ export async function queueStaffNotice(tx: AppDb, staff: Staff, name: Notice) {
   return jobId;
 }
 
-export async function createStaffAccount(account: typeof users.$inferInsert) {
+export async function createStaffAccount(account: typeof users.$inferInsert, temporaryPassword: string) {
   const jobId = await withTransaction(async tx => {
     const [staff] = await tx.insert(users).values(account).returning();
-    return queueStaffNotice(tx, staff, "staff_invite");
+    return queueStaffNotice(tx, staff, "staff_invite", temporaryPassword);
   });
 
   // The account has committed. A mail outage must not lose the one-time password handoff.
@@ -63,7 +64,8 @@ export async function endAccess(tx: AppDb, userId: string) {
     .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
 }
 
-export async function removePasskey(tx: AppDb, user: Staff) {
+export async function removeAllPasskeys(tx: AppDb, user: Staff) {
   const removed = await tx.delete(staffPasskeys).where(eq(staffPasskeys.userId, user.id)).returning();
+  await tx.update(users).set({ recoveryHashes: [], updatedAt: new Date() }).where(eq(users.id, user.id));
   if (removed.length) await queueStaffNotice(tx, user, "passkey_removed");
 }

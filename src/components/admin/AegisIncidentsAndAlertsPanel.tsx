@@ -960,7 +960,7 @@ export function AegisNotificationsAndTemplatesPanel({ canManage }: { canManage: 
                 type="text"
                 value={extraEmailsDraft}
                 onChange={(e) => setExtraEmailsDraft(e.target.value)}
-                placeholder="secops@quantumforgelabs.com"
+                placeholder="secops@wicrypt.com"
                 className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               />
             </div>

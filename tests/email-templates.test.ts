@@ -91,4 +91,18 @@ describe("Careers email", () => {
     expect(mail.htmlBody).toContain(code);
     expect(JSON.stringify(mail.variables) + mail.subject + maskSecretTokensInText(mail.textBody, name)).not.toContain(code);
   });
+
+  it.each(["staff_invite", "staff_reset"] as const)("includes temporaryPassword in %s email while redacting staff views", name => {
+    vi.stubEnv("APP_ORIGIN", sampleOrigin);
+    const temporaryPassword = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6";
+    const mail = renderEmailTemplate(name, {
+      staffName: "Chris",
+      role: "Administrator",
+      loginUrl: sampleOrigin + "/pro-admin/login",
+      temporaryPassword,
+    });
+    expect(mail.textBody).toContain(temporaryPassword);
+    expect(mail.htmlBody).toContain(temporaryPassword);
+    expect(JSON.stringify(mail.variables) + mail.subject + maskSecretTokensInText(mail.textBody, name)).not.toContain(temporaryPassword);
+  });
 });

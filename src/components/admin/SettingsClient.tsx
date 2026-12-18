@@ -164,7 +164,7 @@ export function SettingsClient({
               {handoff.invitation.message}
             </p>
           )}
-          <p className="text-sm text-slate-600">Share this once through a separate, private channel after confirming their identity. It expires in 24 hours. They’ll also need access to their work email.</p>
+          <p className="text-sm text-slate-600">This single-use temporary password has been emailed to the staff member (expires in 24 hours). You can also copy it below as a backup — you won’t be able to view it again.</p>
           <code className="my-4 block select-all break-all border border-slate-300 bg-slate-50 p-3">{handoff.temporaryPassword}</code>
           <p className="mb-4 text-sm">You won’t be able to view it again.</p>
           <button className="min-h-11 w-full rounded-md bg-[#ff651f] font-semibold" onClick={() => setHandoff(null)}>Done</button>
@@ -298,7 +298,7 @@ export function SettingsClient({
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="staff@quantumforgelabs.com"
+                  placeholder="staff@wicrypt.com"
                   className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs"
                 />
                 <select

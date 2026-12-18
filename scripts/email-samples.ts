@@ -10,7 +10,7 @@ const proposed = "POS Support Technician";
 const defaults = { role, reference, candidateName: "Adaeze Okafor" };
 const interview = "Tuesday, 19 January 2027\n10:30 am WAT · 45 minutes\nEngineering reception, Enugu";
 const inputs: Record<EmailTemplateName, Record<string, string>> = {
-  staff_reset: { staffName: "Kemi" },
+  staff_reset: { staffName: "Kemi", temporaryPassword: "sample-temp-code-24h", loginUrl: sampleOrigin + "/pro-admin/login" },
   password_changed: { staffName: "Kemi" },
   passkey_registered: { staffName: "Kemi" },
   passkey_removed: { staffName: "Kemi" },
@@ -24,11 +24,11 @@ const inputs: Record<EmailTemplateName, Record<string, string>> = {
   pos_funded_invite: { role: proposed, applyUrl: sampleOrigin + "/jobs/pos/apply?invite=example" },
   reference_request: { refereeName: "Emeka Obi", expiresAt: "18 January 2027, 17:00 WAT", referenceUrl: sampleOrigin + "/reference/example" },
   privacy_verification: { requesterName: "Adaeze", requestType: "access", verifyUrl: sampleOrigin + "/privacy?verify=example" },
-  staff_invite: { staffName: "Kemi", role: "Administrator", loginUrl: sampleOrigin + "/admin/login", setupNote: "Save your administrator recovery codes offline when they appear. You’ll only see them once." },
-  worker_alert: { topic: "Document processing", operationKey: "scan:example-01", error: "The document scan timed out.", pipelineUrl: sampleOrigin + "/admin/pipeline" },
+  staff_invite: { staffName: "Kemi", role: "Administrator", temporaryPassword: "sample-temp-code-24h", loginUrl: sampleOrigin + "/pro-admin/login", setupNote: "Save your administrator recovery codes offline when they appear. You’ll only see them once." },
+  worker_alert: { topic: "Document processing", operationKey: "scan:example-01", error: "The document scan timed out.", pipelineUrl: sampleOrigin + "/pro-admin/pipeline" },
   admin_mfa_code: { code: "000000" },
   aegis_stepup_otp: { code: "000000", staffName: "Kemi", clientIp: "192.0.2.1" },
-  aegis_security_alert: { eventId: "example-01", type: "Repeated sign-in attempts", severity: "high", ip: "192.0.2.1", path: "/admin/login", rule: "Sign-in rate limit" },
+  aegis_security_alert: { eventId: "example-01", type: "Repeated sign-in attempts", severity: "high", ip: "192.0.2.1", path: "/pro-admin/login", rule: "Sign-in rate limit" },
 };
 
 export function sampleLetters(now = new Date()) {

@@ -99,7 +99,7 @@ describe("Security Audit Hardening Regression Suite (F1–F10)", () => {
     await db.insert(users).values([
       {
         id: admin1Id,
-        email: "admin1@quantumforgelabs.com",
+        email: "admin1@wicrypt.com",
         name: "Admin One",
         role: "admin",
         passwordHash: hashPassword("StrongPass!2026A"),
@@ -108,7 +108,7 @@ describe("Security Audit Hardening Regression Suite (F1–F10)", () => {
       },
       {
         id: admin2Id,
-        email: "admin2@quantumforgelabs.com",
+        email: "admin2@wicrypt.com",
         name: "Admin Two",
         role: "admin",
         passwordHash: hashPassword("StrongPass!2026B"),
@@ -117,7 +117,7 @@ describe("Security Audit Hardening Regression Suite (F1–F10)", () => {
       },
       {
         id: recruiterId,
-        email: "recruiter@quantumforgelabs.com",
+        email: "recruiter@wicrypt.com",
         name: "Scoped Recruiter",
         role: "recruiter",
         passwordHash: hashPassword("StrongPass!2026C"),
@@ -136,7 +136,7 @@ describe("Security Audit Hardening Regression Suite (F1–F10)", () => {
       id: newId("mail"),
       deliveryKey: "staff-secret-notice-1",
       applicationId: null,
-      recipientEmail: "admin1@quantumforgelabs.com",
+      recipientEmail: "admin1@wicrypt.com",
       recipientName: "Admin One",
       templateName: "admin_mfa_code",
       templateVersion: "v1",
@@ -181,7 +181,7 @@ describe("Security Audit Hardening Regression Suite (F1–F10)", () => {
     const admin1Session = {
       sessionId: "s1",
       userId: admin1Id,
-      email: "admin1@quantumforgelabs.com",
+      email: "admin1@wicrypt.com",
       name: "Admin One",
       role: "admin" as const,
       canPublish: true,
@@ -198,7 +198,7 @@ describe("Security Audit Hardening Regression Suite (F1–F10)", () => {
       ...admin1Session,
       sessionId: "s2",
       userId: admin2Id,
-      email: "admin2@quantumforgelabs.com",
+      email: "admin2@wicrypt.com",
       name: "Admin Two",
     };
 

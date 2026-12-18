@@ -42,7 +42,7 @@ export async function runDemoSeed() {
     ["ai_monthly_budget_cents", 50000],
     ["ai_per_app_token_limit", 12000],
     ["vendor_brief_public_enabled", false],
-    ["support_email", "careers-support@quantumforgelabs.com"],
+    ["support_email", "careers-support@wicrypt.com"],
   ];
   for (const [key, value] of defaultSettings) {
     await db
@@ -54,7 +54,7 @@ export async function runDemoSeed() {
   // 3. Seed staff accounts (idempotent by email)
   const staffDefs = [
     {
-      email: "admin@quantumforgelabs.com",
+      email: "admin@wicrypt.com",
       name: "Chinedu Okafor (Admin)",
       role: "admin" as const,
       password: "QflAdmin2026!",
@@ -66,7 +66,7 @@ export async function runDemoSeed() {
       allRequisitionsAccess: true,
     },
     {
-      email: "recruiter@quantumforgelabs.com",
+      email: "recruiter@wicrypt.com",
       name: "Adaeze Nwosu (Recruiter)",
       role: "recruiter" as const,
       password: "QflRecruit2026!",
@@ -78,7 +78,7 @@ export async function runDemoSeed() {
       allRequisitionsAccess: true,
     },
     {
-      email: "hiring@quantumforgelabs.com",
+      email: "hiring@wicrypt.com",
       name: "Ibrahim Musa (Hiring Manager)",
       role: "hiring_manager" as const,
       password: "QflHiring2026!",
@@ -90,7 +90,7 @@ export async function runDemoSeed() {
       allRequisitionsAccess: false,
     },
     {
-      email: "reviewer@quantumforgelabs.com",
+      email: "reviewer@wicrypt.com",
       name: "Ngozi Eze (Reviewer)",
       role: "reviewer" as const,
       password: "QflReview2026!",
@@ -131,7 +131,7 @@ export async function runDemoSeed() {
   const adminSession: StaffSession = {
     sessionId: "seed",
     userId: userIds.admin,
-    email: "admin@quantumforgelabs.com",
+    email: "admin@wicrypt.com",
     name: "Chinedu Okafor (Admin)",
     role: "admin",
     canPublish: true,
@@ -438,10 +438,10 @@ export async function runDemoSeed() {
   }
 
   console.log("Demo seed complete! Staff credentials:");
-  console.log("  Admin:     admin@quantumforgelabs.com / QflAdmin2026!");
-  console.log("  Recruiter: recruiter@quantumforgelabs.com / QflRecruit2026!");
-  console.log("  HiringMgr: hiring@quantumforgelabs.com / QflHiring2026!");
-  console.log("  Reviewer:  reviewer@quantumforgelabs.com / QflReview2026!");
+  console.log("  Admin:     admin@wicrypt.com / QflAdmin2026!");
+  console.log("  Recruiter: recruiter@wicrypt.com / QflRecruit2026!");
+  console.log("  HiringMgr: hiring@wicrypt.com / QflHiring2026!");
+  console.log("  Reviewer:  reviewer@wicrypt.com / QflReview2026!");
 }
 
 if (require.main === module) {

@@ -1,6 +1,7 @@
 @import "tailwindcss" source("..");
 @import "./careers.css";
 @import "./workspace.css";
+@import "./theme.css";
 
 @font-face {
   font-family: Geist;

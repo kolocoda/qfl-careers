@@ -38,7 +38,7 @@ export default async function AdminSettingsPage() {
   }
 
   const db = await getDb();
-  const [staff, assignments, settings, privReqs, reqList, aiModelsList, userLimits, aiPrivacy] = await Promise.all([
+  const [staffRows, passkeyRows, assignments, settings, privReqs, reqList, aiModelsList, userLimits, aiPrivacy] = await Promise.all([
     db
       .select({
         id: users.id,
@@ -52,11 +52,10 @@ export default async function AdminSettingsPage() {
         canApproveRubric: users.canApproveRubric,
         allRequisitionsAccess: users.allRequisitionsAccess,
         isActive: users.isActive,
-        passkeyCreatedAt: staffPasskeys.createdAt,
       })
       .from(users)
-      .leftJoin(staffPasskeys, eq(staffPasskeys.userId, users.id))
       .where(ne(users.role, "system")),
+    db.select({ userId: staffPasskeys.userId, createdAt: staffPasskeys.createdAt }).from(staffPasskeys),
     db.select().from(requisitionAssignments),
     db.select().from(systemSettings),
     db
@@ -77,6 +76,18 @@ export default async function AdminSettingsPage() {
     db.select().from(aiUserLimits),
     getAiPrivacyAndRetentionSettings(),
   ]);
+
+  const latestPasskeyByUser = new Map<string, Date>();
+  for (const pk of passkeyRows) {
+    const prev = latestPasskeyByUser.get(pk.userId);
+    if (!prev || pk.createdAt > prev) {
+      latestPasskeyByUser.set(pk.userId, pk.createdAt);
+    }
+  }
+  const staff = staffRows.map((u) => ({
+    ...u,
+    passkeyCreatedAt: latestPasskeyByUser.get(u.id) ?? null,
+  }));
 
   return (
     <AdminShell session={session}>

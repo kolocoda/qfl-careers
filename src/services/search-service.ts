@@ -133,6 +133,22 @@ const QUICK_MENU_COMMANDS: QuickMenuCommand[] = [
     canView: (c) => c.canViewAegis,
   },
   {
+    id: "cmd_notifications",
+    title: "Open Notifications Center",
+    subtitle: "Incoming applicants, failed pipeline jobs, and security alerts",
+    href: "/pro-admin/notifications",
+    keywords: ["notifications", "alerts", "bell", "inbox", "updates"],
+    canView: () => true,
+  },
+  {
+    id: "cmd_profile",
+    title: "Open My Profile",
+    subtitle: "Account info, passkey enrollment & active sessions",
+    href: "/pro-admin/profile",
+    keywords: ["profile", "account", "passkey", "mfa", "sessions", "me"],
+    canView: () => true,
+  },
+  {
     id: "cmd_settings",
     title: "Open Settings & Privacy",
     subtitle: "Staff RBAC, AI models & pricing, quotas, and NDPA 2023 erasure",

@@ -17,7 +17,8 @@ import { buildCsrfCookieOptions, generateCsrfToken } from "@/lib/security/csrf";
 import { parseStrictJson } from "@/lib/security/input-guard";
 import { validateNewPassword } from "@/lib/security/password-policy";
 import { isIpBlocked, recordChainedAuditLog } from "@/services/security-events-service";
-import { clearSetup, endAccess, queueStaffNotice, removePasskey } from "@/services/staff-access";
+import { clearSetup, endAccess, queueStaffNotice, removeAllPasskeys } from "@/services/staff-access";
+import { describeDeviceFromUserAgent, sanitizePasskeyTransports } from "@/lib/passkey-label";
 import { STEPUP_ELEVATION_WINDOW_MS } from "@/services/stepup-service";
 import { scheduleLocalWorkerDrain } from "@/services/worker-service";
 
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
           mfaCodeHash: null, mfaCodeExpiresAt: null,
         }).where(eq(users.id, staff.id));
         await endAccess(tx, staff.id);
-        await removePasskey(tx, staff);
+        await removeAllPasskeys(tx, staff);
         await queueStaffNotice(tx, staff, "password_changed");
         return staff;
       });
@@ -97,8 +98,13 @@ export async function POST(req: NextRequest) {
     if (input.action === "options") {
       const user = enrolling ? await setupUser(db, setupHash) : null;
       if (user?.temporaryPasswordUntil) throw new AuthError(403, "PASSWORD_REQUIRED", "Set your new password first.");
-      const allowed = session ? await db.select({ id: staffPasskeys.id }).from(staffPasskeys)
-        .where(eq(staffPasskeys.userId, session.userId)) : undefined;
+      const allowed = session
+        ? (await db.select({ id: staffPasskeys.id, transports: staffPasskeys.transports }).from(staffPasskeys)
+            .where(eq(staffPasskeys.userId, session.userId))).map(k => ({
+              id: k.id,
+              ...(k.transports.length ? { transports: sanitizePasskeyTransports(k.transports) } : {}),
+            }))
+        : undefined;
       const options = user
         ? await generateRegistrationOptions({
             rpName: "Quantum Forge Labs Careers", rpID, userID: new Uint8Array(handle(user.id)),
@@ -136,11 +142,18 @@ export async function POST(req: NextRequest) {
         const user = await setupUser(tx, setupHash);
         if (user.temporaryPasswordUntil) throw invalid();
         const codes = user.role === "admin" ? Array.from({ length: 5 }, () => randomToken(16)) : [];
+        const transports = sanitizePasskeyTransports(credential.transports);
+        const label = describeDeviceFromUserAgent(req.headers.get("user-agent"));
         await tx.insert(staffPasskeys).values({
           id: credential.id, userId: user.id, publicKey: Buffer.from(credential.publicKey).toString("base64url"),
-          counter: credential.counter, recoveryHashes: codes.map(c => sha256(c)),
+          counter: credential.counter, label, transports, recoveryHashes: [], lastUsedAt: null,
         });
-        await tx.update(users).set({ ...clearSetup, mfaRequired: true, updatedAt: new Date() }).where(eq(users.id, user.id));
+        await tx.update(users).set({
+          ...clearSetup,
+          mfaRequired: true,
+          ...(user.role === "admin" ? { recoveryHashes: codes.map(c => sha256(c)) } : {}),
+          updatedAt: new Date(),
+        }).where(eq(users.id, user.id));
         await endAccess(tx, user.id);
         await queueStaffNotice(tx, user, "passkey_registered");
         return { user, codes };
@@ -165,14 +178,15 @@ export async function POST(req: NextRequest) {
     const { user, login } = await withTransaction(async tx => {
       const [user] = await tx.select().from(users).where(eq(users.id, key.userId)).for("update");
       if (!user?.isActive || user.temporaryPasswordUntil) throw invalid();
-      const updated = await tx.update(staffPasskeys).set({ counter: result.authenticationInfo.newCounter })
+      const now = new Date();
+      const updated = await tx.update(staffPasskeys).set({ counter: result.authenticationInfo.newCounter, lastUsedAt: now })
         .where(and(eq(staffPasskeys.id, key.id), eq(staffPasskeys.userId, user.id),
           eq(staffPasskeys.publicKey, key.publicKey), eq(staffPasskeys.counter, key.counter))).returning();
       if (!updated.length) throw invalid();
       if (session) {
         const rows = await tx.update(sessions).set({ stepupVerifiedUntil: new Date(Date.now() + STEPUP_ELEVATION_WINDOW_MS) })
-          .where(and(eq(sessions.id, session.sessionId), eq(sessions.passkeyId, key.id),
-            isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()))).returning();
+          .where(and(eq(sessions.id, session.sessionId), eq(sessions.userId, user.id),
+            isNull(sessions.revokedAt), gt(sessions.expiresAt, now))).returning();
         if (!rows.length) throw invalid();
         return { user, login: null };
       }

@@ -1,0 +1,129 @@
+:root {
+  color-scheme: light;
+  --surface: #fff;
+  --graphite: #101214;
+  --accent-text: #c43e00;
+}
+
+:root[data-theme="dark"]:has([data-staff-theme]) {
+  color-scheme: dark;
+  --ink: #ecedef;
+  --surface: #1b1e21;
+  --rule: #343a40;
+  --accent-text: #ff9d6e;
+  --color-slate-50: #131618;
+  --color-slate-100: #222629;
+  --color-slate-200: #33383d;
+  --color-slate-300: #505860;
+  --color-slate-400: #a7b0b8;
+  --color-slate-500: #aab2b9;
+  --color-slate-600: #bbc2c8;
+  --color-slate-700: #cdd2d7;
+  --color-slate-800: #dfe2e5;
+  --color-slate-900: #ecedef;
+  --color-slate-950: #f3f4f5;
+
+  --color-orange-50: #2b1d16;
+  --color-orange-100: #38251c;
+  --color-orange-200: #67402d;
+  --color-orange-300: #875336;
+
+  --color-amber-50: #292215;
+  --color-amber-100: #362b16;
+  --color-amber-200: #534325;
+  --color-amber-300: #745a2a;
+
+  --color-red-50: #2b1b1f;
+  --color-red-100: #3b2227;
+  --color-red-200: #64373f;
+  --color-red-300: #7a414d;
+
+  --color-emerald-50: #14251f;
+  --color-emerald-100: #19342a;
+  --color-emerald-200: #2a5241;
+  --color-emerald-300: #3a6b54;
+  --color-teal-50: #142827;
+  --color-teal-100: #1b3735;
+  --color-teal-200: #2f5652;
+
+  --color-indigo-50: #222338;
+  --color-indigo-100: #2b2d46;
+  --color-indigo-200: #46496d;
+  --color-blue-50: #182839;
+  --color-blue-200: #324e6b;
+  --color-sky-50: #162834;
+  --color-sky-200: #315265;
+  --color-purple-50: #2a2035;
+  --color-purple-200: #513c68;
+
+  background-color: var(--color-slate-50);
+}
+
+@layer utilities {
+  /* White foregrounds on orange and graphite still use the original white token. */
+  :where([data-theme="dark"] [data-staff-theme]) .bg-white { background-color: var(--surface); }
+  :where([data-theme="dark"] [data-staff-theme]) .bg-white\/95 { background-color: color-mix(in srgb, var(--surface) 95%, transparent); }
+  :where([data-theme="dark"] [data-staff-theme]) .to-white { --tw-gradient-to: var(--surface); }
+  :where([data-theme="dark"] [data-staff-theme]) .focus\:bg-white:focus { background-color: var(--surface); }
+  :where([data-theme="dark"] [data-staff-theme]) .hover\:bg-white:hover { background-color: var(--surface); }
+
+  /* Graphite buttons, monospace panels and their light foregrounds. */
+  :where([data-theme="dark"] [data-staff-theme]) .bg-slate-800 { background-color: #30363c; }
+  :where([data-theme="dark"] [data-staff-theme]) .bg-slate-900 { background-color: #24292e; }
+  :where([data-theme="dark"] [data-staff-theme]) .bg-slate-950 { background-color: #121417; }
+  :where([data-theme="dark"] [data-staff-theme]) .hover\:bg-slate-700:hover,
+  :where([data-theme="dark"] [data-staff-theme]) .hover\:bg-slate-800:hover,
+  :where([data-theme="dark"] [data-staff-theme]) .group:hover .group-hover\:bg-slate-700 { background-color: #3b4249; }
+  :where([data-theme="dark"] [data-staff-theme]) .text-slate-100 { color: #f0f2f4; }
+  :where([data-theme="dark"] [data-staff-theme]) .text-slate-200 { color: #dfe3e7; }
+  :where([data-theme="dark"] [data-staff-theme]) .text-slate-300 { color: #c6cbd0; }
+  :where([data-theme="dark"] [data-staff-theme]) .text-\[\#0b1117\] { color: var(--ink); }
+  :where([data-theme="dark"] [data-staff-theme]) .hover\:text-black:hover { color: var(--ink); }
+
+  :where([data-theme="dark"] [data-staff-theme]) :is(.text-orange-200, .text-orange-600, .text-orange-700, .text-orange-900, .text-orange-950, .text-\[\#d94d0c\]),
+  :where([data-theme="dark"] [data-staff-theme]) :is(.hover\:text-orange-600, .hover\:text-orange-700, .hover\:text-orange-800):hover,
+  :where([data-theme="dark"] [data-staff-theme]) .group:hover :is(.group-hover\:text-orange-600, .group-hover\:text-orange-700) { color: var(--accent-text); }
+
+  :where([data-theme="dark"] [data-staff-theme]) :is(.text-red-200, .text-red-600, .text-red-700, .text-red-800, .text-red-900, .text-red-950),
+  :where([data-theme="dark"] [data-staff-theme]) :is(.hover\:text-red-600, .hover\:text-red-700):hover { color: #ffabb1; }
+  :where([data-theme="dark"] [data-staff-theme]) :is(.text-amber-200, .text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950) { color: #f4cf8c; }
+  :where([data-theme="dark"] [data-staff-theme]) :is(.text-emerald-600, .text-emerald-700, .text-emerald-800, .text-emerald-900, .text-emerald-950),
+  :where([data-theme="dark"] [data-staff-theme]) .hover\:text-emerald-800:hover { color: #94e4bb; }
+  :where([data-theme="dark"] [data-staff-theme]) :is(.text-teal-700, .text-teal-800, .text-teal-900, .text-teal-950) { color: #9de0d7; }
+  :where([data-theme="dark"] [data-staff-theme]) :is(.text-indigo-600, .text-indigo-800, .text-indigo-900, .text-indigo-950) { color: #c4c7fa; }
+  :where([data-theme="dark"] [data-staff-theme]) :is(.text-blue-700, .text-blue-800, .text-sky-800) { color: #a0d6ff; }
+  :where([data-theme="dark"] [data-staff-theme]) .text-purple-800 { color: #dfbaf9; }
+}
+
+[data-theme="dark"] [data-staff-theme] :is(input, textarea)::placeholder {
+  color: var(--color-slate-500);
+}
+
+[data-theme="dark"] :is(.staff-login[data-staff-theme], [data-staff-theme] .cv-reader) { background: var(--surface); color: var(--ink); }
+.login-logo-dark, [data-theme="dark"] [data-staff-theme] .login-logo-light { display: none; }
+[data-theme="dark"] [data-staff-theme] .login-logo-dark { display: block; }
+
+.theme-control {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  min-width: 44px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 4px;
+}
+
+.theme-control:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.theme-control:focus-within { outline: 2px solid var(--flare); outline-offset: 2px; }
+.theme-control select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.login-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.login-toolbar .theme-control { margin-inline-start: auto; }
+.workspace-path .theme-control { min-height: 36px; }
+.workspace-path .theme-control svg { color: currentColor; }
+
+@media (max-width: 480px) {
+  .theme-control svg:nth-child(2) { display: none; }
+}

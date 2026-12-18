@@ -40,10 +40,10 @@ Returning staff choose **Sign in with a passkey** on `/admin/login`. Staff who a
 
 | Role | Email | Password | Scope & Permissions |
 | :--- | :--- | :--- | :--- |
-| **Admin** | `admin@quantumforgelabs.com` | `QflAdmin2026!` | Full access: publish, decide, export CSV, view CVs, approve rubrics, settings, staff RBAC, NDPA erasure |
-| **Recruiter** | `recruiter@quantumforgelabs.com` | `QflRecruit2026!` | All requisitions: publish, decide, export CSV, view CVs, communications log, pipeline replay |
-| **Hiring Manager** | `hiring@quantumforgelabs.com` | `QflHiring2026!` | Scoped to assigned requisitions: decide, view CVs, approve rubrics |
-| **Reviewer** | `reviewer@quantumforgelabs.com` | `QflReview2026!` | Scoped to assigned requisitions: read-only review (CV access disabled, cannot decide or export) |
+| **Admin** | `admin@wicrypt.com` | `QflAdmin2026!` | Full access: publish, decide, export CSV, view CVs, approve rubrics, settings, staff RBAC, NDPA erasure |
+| **Recruiter** | `recruiter@wicrypt.com` | `QflRecruit2026!` | All requisitions: publish, decide, export CSV, view CVs, communications log, pipeline replay |
+| **Hiring Manager** | `hiring@wicrypt.com` | `QflHiring2026!` | Scoped to assigned requisitions: decide, view CVs, approve rubrics |
+| **Reviewer** | `reviewer@wicrypt.com` | `QflReview2026!` | Scoped to assigned requisitions: read-only review (CV access disabled, cannot decide or export) |
 
 > **Important (Local PGlite Lock)**: Because local file-backed PGlite (`.local-data/pglite`) holds a single-process file lock, stop `pnpm dev` / `pnpm start` before running CLI scripts (`pnpm db:migrate`, `pnpm db:import`, `pnpm db:seed:demo`). Automated tests (`pnpm test`) run in isolated in-memory PGlite (`pglite://memory`) and may write synthetic email files to the local sink.
 

@@ -40,7 +40,7 @@ export function defangUrlsInText(text: string): string {
 }
 
 /**
- * Masks an email address or account identifier for security emails & logs (e.g. a***@quantumforgelabs.com).
+ * Masks an email address or account identifier for security emails & logs (e.g. a***@wicrypt.com).
  */
 export function maskAccountIdentifier(emailOrId: string | null | undefined): string {
   if (!emailOrId || !emailOrId.trim()) return "None / unauthenticated";

@@ -106,7 +106,7 @@ describe("AEGIS Autonomous AI Defense (6 Luna / gpt-6-luna)", () => {
     expect(logs.length).toBeGreaterThanOrEqual(2);
     await db.insert(users).values({
       id: "admin_1",
-      email: "aegis-test@quantumforgelabs.com",
+      email: "aegis-test@wicrypt.com",
       name: "AEGIS Test Admin",
       role: "admin",
       passwordHash: "test-hash",

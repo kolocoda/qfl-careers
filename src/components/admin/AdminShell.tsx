@@ -14,7 +14,6 @@ import {
   Activity,
   Shield,
   Settings,
-  LogOut,
   ExternalLink,
   ChevronRight,
   Menu,
@@ -23,7 +22,9 @@ import {
 import { useState } from "react";
 import type { StaffSession } from "@/lib/auth";
 import { getAdminCapabilities, type AdminCapabilities } from "@/lib/admin-capabilities";
+import { ThemeControl } from "../ThemeControl";
 import { GlobalSearchBar } from "./GlobalSearchBar";
+import { TopBarControls } from "./TopBarControls";
 
 interface NavItem {
   href: string;
@@ -82,7 +83,7 @@ export function AdminShell({
     <div className="staff-rail flex h-full flex-col text-slate-200">
       <div className="flex items-center justify-between border-b border-white/10 px-5 py-6">
         <Link href="/pro-admin" className="flex items-center gap-2.5">
-          <img className="invert" src="/brand/lockup.png" width="174" alt="Quantum Forge Labs" />
+          <img src="/brand/lockup-white.png" width="174" alt="Quantum Forge Labs" />
         </Link>
         <button
           type="button"
@@ -129,36 +130,39 @@ export function AdminShell({
           <span>View public portal</span>
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </Link>
-        <div className="rounded-lg bg-white/5 px-3 py-2.5">
+        <Link
+          href="/pro-admin/profile"
+          onClick={() => setMobileOpen(false)}
+          className="block rounded-lg bg-white/5 px-3 py-2.5 transition-colors hover:bg-white/10"
+        >
           <p className="truncate text-xs font-semibold text-white">{session.name}</p>
           <p className="truncate text-[11px] text-slate-400">{session.email}</p>
           <span className="mt-1.5 inline-block rounded bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-200">
-            {session.role.replace("_", " ")}
+            {session.role.replace("_", " ")} · Profile
           </span>
-        </div>
+        </Link>
         {logoutError && (
           <p className="px-2 text-xs text-orange-200" role="alert">
             Sign-out failed. Your session may still be active. Please try again.
           </p>
         )}
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 px-3 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white"
-        >
-          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-          Sign out
-        </button>
       </div>
     </div>
   );
 
   const currentNavLabel =
     NAV_ITEMS.find((item) => (item.exact ? pathname === item.href : pathname.startsWith(item.href)))
-      ?.label || (pathname.startsWith("/pro-admin/search") ? "Search" : undefined);
+      ?.label ||
+    (pathname.startsWith("/pro-admin/search")
+      ? "Search"
+      : pathname.startsWith("/pro-admin/notifications")
+        ? "Notifications"
+        : pathname.startsWith("/pro-admin/profile")
+          ? "My Profile"
+          : undefined);
 
   return (
-    <div className="workspace min-h-screen flex bg-slate-50">
+    <div data-staff-theme className="workspace min-h-screen flex bg-slate-50">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-60 shrink-0 border-r border-slate-200 sticky top-0 h-screen">
         {navContent}
@@ -178,46 +182,47 @@ export function AdminShell({
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="lg:hidden sticky top-0 z-30 border-b border-slate-200 bg-white px-4 py-2.5 space-y-2">
-          <div className="flex items-center justify-between">
+        <header className="lg:hidden sticky top-0 z-30 border-b border-slate-200 bg-white px-3 py-2.5 space-y-2">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               aria-label="Open navigation"
               onClick={() => setMobileOpen(true)}
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-slate-200 text-slate-700"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-slate-200 text-slate-700 shrink-0"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <span className="text-sm font-bold text-slate-900">QFL Careers Workspace</span>
-            <span className="font-mono text-[11px] font-semibold uppercase text-slate-600">
-              {session.role.replace("_", " ")}
-            </span>
+            <TopBarControls compact session={session} caps={caps} onLogout={handleLogout} />
+            <ThemeControl />
           </div>
           <GlobalSearchBar compact canViewCv={caps.canViewCv} />
         </header>
 
         <div className="workspace-path hidden lg:flex sticky top-0 z-30">
-          <div className="flex items-center gap-2 shrink-0">
-            <Link href="/pro-admin">Recruitment</Link>
-            <ChevronRight size={14} />
-            <span>{currentNavLabel}</span>
+          <div className="workspace-breadcrumb flex items-center gap-2 min-w-0">
+            <Link href="/pro-admin" className="shrink-0">
+              Recruitment
+            </Link>
+            <ChevronRight size={14} className="shrink-0" />
+            <span className="truncate max-w-[160px]">{currentNavLabel}</span>
             {pathname.startsWith("/pro-admin/applications/") && (
               <>
-                <ChevronRight size={14} />
-                <span>Candidate review</span>
+                <ChevronRight size={14} className="shrink-0" />
+                <span className="truncate">Candidate review</span>
               </>
             )}
             {pathname.startsWith("/pro-admin/reports/") && (
               <>
-                <ChevronRight size={14} />
-                <span>Saved report</span>
+                <ChevronRight size={14} className="shrink-0" />
+                <span className="truncate">Saved report</span>
               </>
             )}
           </div>
           <GlobalSearchBar canViewCv={caps.canViewCv} />
-          <span className="ml-auto shrink-0 font-mono text-xs uppercase tracking-wider">
-            {session.role.replace("_", " ")}
-          </span>
+          <div className="ml-auto flex items-center gap-2 shrink-0">
+            <TopBarControls session={session} caps={caps} onLogout={handleLogout} />
+            <ThemeControl />
+          </div>
         </div>
         <main id="main-content" className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
           {children}

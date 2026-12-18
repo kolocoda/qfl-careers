@@ -23,7 +23,7 @@ import {
   users,
   type SecurityEventStatus,
 } from "@/db/schema";
-import type { StaffSession } from "@/lib/auth";
+import { getSessionIdleTimeoutMs, type StaffSession } from "@/lib/auth";
 import { newId } from "@/lib/crypto";
 import { escapeCsvCell } from "@/lib/documents";
 import { formatWatDateTime, getAppEnv, getAppOrigin, getDatabaseUrl, getLocalStorageRoot, isEmailTestSinkOnly, isPostgresUrl } from "@/lib/env";
@@ -374,8 +374,15 @@ export async function evaluateSecurityPosture(): Promise<{
     checkAvScannerHealth(),
   ]);
 
-  const mfaCount = adminUsers.filter((u) => u.passkeyId).length;
-  const allAdminsMfa = adminUsers.length > 0 && mfaCount === adminUsers.length;
+  const distinctAdminIds = new Set<string>();
+  const mfaAdminIds = new Set<string>();
+  for (const row of adminUsers) {
+    distinctAdminIds.add(row.id);
+    if (row.passkeyId) mfaAdminIds.add(row.id);
+  }
+  const totalAdmins = distinctAdminIds.size;
+  const mfaCount = mfaAdminIds.size;
+  const allAdminsMfa = totalAdmins > 0 && mfaCount === totalAdmins;
   const middlewareExists = fs.existsSync(path.resolve(process.cwd(), "src/middleware.ts"));
   const defaultSecrets =
     env === "production" &&
@@ -412,7 +419,7 @@ export async function evaluateSecurityPosture(): Promise<{
       control: "Admin MFA & Step-Up Authentication",
       status: allAdminsMfa ? "pass" : "warn",
       severity: allAdminsMfa ? "low" : "medium",
-      detail: `${mfaCount}/${adminUsers.length} active administrators have registered a passkey. Sensitive operations require recent passkey verification.`,
+      detail: `${mfaCount}/${totalAdmins} active administrators have registered a passkey. Sensitive operations require recent passkey verification.`,
       remediation: "Complete passkey setup for every active administrator.",
     },
     {
@@ -1005,6 +1012,7 @@ export async function listStaffActivityOverview() {
   const now = new Date();
   const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
+  const idleCutoff = new Date(now.getTime() - getSessionIdleTimeoutMs());
   const [allUsers, activeSessions, recentAudits] = await Promise.all([
     db
       .select({
@@ -1031,7 +1039,8 @@ export async function listStaffActivityOverview() {
         expiresAt: sessions.expiresAt,
       })
       .from(sessions)
-      .where(and(isNull(sessions.revokedAt), gt(sessions.expiresAt, now))),
+      .innerJoin(staffPasskeys, and(eq(staffPasskeys.id, sessions.passkeyId), eq(staffPasskeys.userId, sessions.userId)))
+      .where(and(isNull(sessions.revokedAt), gt(sessions.expiresAt, now), gt(sessions.lastActiveAt, idleCutoff))),
     db
       .select({
         actorId: auditLog.actorId,
@@ -1108,6 +1117,7 @@ export async function getStaffUserActivityTrail(
 
   if (!targetUser) return null;
 
+  const idleCutoff = new Date(now.getTime() - getSessionIdleTimeoutMs());
   const [userSessions, allActions] = await Promise.all([
     db
       .select({
@@ -1120,11 +1130,13 @@ export async function getStaffUserActivityTrail(
         createdAt: sessions.createdAt,
       })
       .from(sessions)
+      .innerJoin(staffPasskeys, and(eq(staffPasskeys.id, sessions.passkeyId), eq(staffPasskeys.userId, sessions.userId)))
       .where(
         and(
           eq(sessions.userId, targetUserId),
           isNull(sessions.revokedAt),
-          gt(sessions.expiresAt, now)
+          gt(sessions.expiresAt, now),
+          gt(sessions.lastActiveAt, idleCutoff)
         )
       )
       .orderBy(desc(sessions.lastActiveAt)),
@@ -1209,4 +1221,113 @@ export async function getStaffUserActivityTrail(
       createdAt: a.createdAt.toISOString(),
     })),
   };
+}
+
+export interface AegisTopbarStatus {
+  status: AegisSystemStatus;
+  reason: string;
+  headline: string;
+  activeThreats5m: number;
+  checkedAt: string;
+}
+
+const topbarStatusCache: { value: AegisTopbarStatus | null; expiresAt: number } = {
+  value: null,
+  expiresAt: 0,
+};
+
+export function invalidateAegisTopbarCache(): void {
+  topbarStatusCache.value = null;
+  topbarStatusCache.expiresAt = 0;
+}
+
+/**
+ * Ultra-lightweight, strictly read-only AEGIS status probe for top-bar polling.
+ * Uses 3 small indexed queries + 15s memoization; never writes DB rows or spawns AV/FS scans.
+ */
+export async function getAegisTopbarStatus(bypassCache = false): Promise<AegisTopbarStatus> {
+  const nowMs = Date.now();
+  if (!bypassCache && topbarStatusCache.value && topbarStatusCache.expiresAt > nowMs) {
+    return topbarStatusCache.value;
+  }
+
+  const db = await getDb();
+  const now = new Date(nowMs);
+  const fiveMinAgo = new Date(nowMs - 5 * 60_000);
+  const fifteenMinAgo = new Date(nowMs - 15 * 60_000);
+
+  const [recentEvents, latestScans, latestHealth] = await Promise.all([
+    db
+      .select({
+        type: securityEvents.type,
+        severity: securityEvents.severity,
+        status: securityEvents.status,
+        count: securityEvents.count,
+        lastSeen: securityEvents.lastSeen,
+      })
+      .from(securityEvents)
+      .where(
+        and(
+          inArray(securityEvents.status, ["active", "blocked"]),
+          gte(securityEvents.lastSeen, fifteenMinAgo)
+        )
+      ),
+    db
+      .select({
+        status: securityScans.status,
+        criticalCount: securityScans.criticalCount,
+        highCount: securityScans.highCount,
+      })
+      .from(securityScans)
+      .orderBy(desc(securityScans.startedAt))
+      .limit(1),
+    db
+      .select({
+        serviceName: serviceHealthChecks.serviceName,
+        status: serviceHealthChecks.status,
+      })
+      .from(serviceHealthChecks)
+      .orderBy(desc(serviceHealthChecks.checkedAt))
+      .limit(20),
+  ]);
+
+  const seenServices = new Set<string>();
+  const downServices: string[] = [];
+  for (const h of latestHealth) {
+    if (seenServices.has(h.serviceName)) continue;
+    seenServices.add(h.serviceName);
+    if (h.status === "down") downServices.push(h.serviceName);
+  }
+
+  const activeThreats5m = recentEvents
+    .filter((e) => e.lastSeen >= fiveMinAgo)
+    .reduce((acc, e) => acc + e.count, 0);
+  const criticalEvents15m = recentEvents.filter((e) => e.severity === "critical").length;
+  const highEvents15m = recentEvents.filter((e) => e.severity === "high").length;
+  const activeFloodOrBrute5m = recentEvents.filter(
+    (e) => (e.type === "ddos_flood" || e.type === "brute_force") && e.lastSeen >= fiveMinAgo
+  ).length;
+
+  const latestScan = latestScans[0] ?? null;
+  const computed = computeAegisSystemStatus({
+    downServices,
+    criticalEvents15m,
+    highEvents15m,
+    activeFloodOrBrute5m,
+    latestScanStatus: latestScan ? (latestScan.status as "pass" | "warn" | "fail") : null,
+    latestScanCritical: latestScan?.criticalCount ?? 0,
+    latestScanHigh: latestScan?.highCount ?? 0,
+  });
+
+  const result: AegisTopbarStatus = {
+    status: computed.status,
+    reason: computed.reason,
+    headline: computed.headline,
+    activeThreats5m,
+    checkedAt: now.toISOString(),
+  };
+
+  topbarStatusCache.value = result;
+  topbarStatusCache.expiresAt = nowMs + 15_000;
+  return result;
 }

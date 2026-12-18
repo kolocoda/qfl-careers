@@ -183,6 +183,7 @@ export async function dispatchEmailMessage(messageId: string, attachment?: { fil
   }
 
   await withTransaction(async (tx) => {
+    const scrubTemp = msg.templateName === "staff_invite" || msg.templateName === "staff_reset";
     await tx
       .update(emailMessages)
       .set({
@@ -191,6 +192,12 @@ export async function dispatchEmailMessage(messageId: string, attachment?: { fil
         sentAt: new Date(),
         errorMessage: null,
         updatedAt: new Date(),
+        ...(scrubTemp
+          ? {
+              textBody: msg.textBody.replace(/\b[a-f0-9]{32}\b/g, "[REDACTED_AFTER_SEND]"),
+              htmlBody: msg.htmlBody.replace(/\b[a-f0-9]{32}\b/g, "[REDACTED_AFTER_SEND]"),
+            }
+          : {}),
       })
       .where(eq(emailMessages.id, messageId));
 

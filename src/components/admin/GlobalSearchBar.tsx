@@ -287,7 +287,7 @@ export function GlobalSearchBar({
   return (
     <div
       ref={containerRef}
-      className={`relative ${compact ? "w-full" : "w-full max-w-md ml-6"}`}
+      className={`relative ${compact ? "w-full" : "flex-1 min-w-[160px] max-w-[260px] xl:max-w-sm ml-2"}`}
     >
       <div className="relative flex items-center">
         <Search

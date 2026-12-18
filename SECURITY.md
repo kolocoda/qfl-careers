@@ -82,7 +82,7 @@ Rotate secrets immediately if any exposure is suspected, and on a 90-day cadence
 ### Admin Portal Route & Security Alert Configuration
 - Staff admin portal is hosted exclusively under `/pro-admin` (API under `/api/v1/pro-admin`). Legacy `/admin` paths return `404`.
 - **Environment variables:**
-  - `SECURITY_ALERT_FROM`: dedicated verified sender address (e.g. `AEGIS Security <security-alerts@quantumforgelabs.com>`).
+  - `SECURITY_ALERT_FROM`: dedicated verified sender address (e.g. `AEGIS Security <security-alerts@wicrypt.com>`).
   - `SECURITY_ALERT_FALLBACK_EMAIL`: fallback recipient if zero active `role='admin'` users exist in Postgres.
   - `SECURITY_EMAIL_DRY_RUN`: set to `true` in staging/testing to render and log redacted alerts without sending.
   - `AEGIS_AI_AUTONOMY_DEFAULT`: `off` | `suggest_only` | `auto_low_risk` (default) | `auto_low_and_medium`.
@@ -92,7 +92,7 @@ Rotate secrets immediately if any exposure is suspected, and on a 90-day cadence
 Configure these DNS records on your verified Resend sending domain (`quantumforgelabs.com`):
 1. **SPF (`TXT @`):** `v=spf1 include:amazonses.com ~all` (or the exact Resend-provided SPF value).
 2. **DKIM (`TXT resend._domainkey`):** Add the 2048-bit RSA DKIM public key TXT records provided by Resend Dashboard → Domains.
-3. **DMARC (`TXT _dmarc`):** `v=DMARC1; p=quarantine; rua=mailto:dmarc@quantumforgelabs.com; pct=100; adkim=s; aspf=s` (escalate to `p=reject` once alignment is verified).
+3. **DMARC (`TXT _dmarc`):** `v=DMARC1; p=quarantine; rua=mailto:dmarc@wicrypt.com; pct=100; adkim=s; aspf=s` (escalate to `p=reject` once alignment is verified).
 4. **TLS & Headers:** All AEGIS emails are transmitted over HTTPS/TLS to Resend with `Auto-Submitted: auto-generated`, unique `Message-ID`, `X-Priority: 1` (for critical alerts), zero tracking pixels, defanged IPs/URLs, and strict HTML escaping.
 
 ### Incident Response Runbook

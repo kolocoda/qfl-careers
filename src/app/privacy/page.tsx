@@ -52,7 +52,7 @@ export default function PrivacyPage() {
             <h2 className="text-base font-bold text-slate-900">4. Your rights under NDPA 2023</h2>
             <p className="mt-1">
               You have the right to access, correct, withdraw or request erasure of your recruitment data, or object to automated assistance. Use the request form below or email{" "}
-              <span className="font-mono text-slate-900">careers-support@quantumforgelabs.com</span>.
+              <span className="font-mono text-slate-900">careers-support@wicrypt.com</span>.
             </p>
           </section>
         </div>

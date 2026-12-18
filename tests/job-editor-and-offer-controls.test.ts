@@ -33,7 +33,7 @@ async function seedAdmin(): Promise<StaffSession> {
   const id = newId("usr");
   await db.insert(users).values({
     id,
-    email: "admin-test@quantumforgelabs.com",
+    email: "admin-test@wicrypt.com",
     name: "Test Super Admin",
     role: "admin",
     passwordHash: hashPassword("StrongTestPass2026!"),
@@ -47,7 +47,7 @@ async function seedAdmin(): Promise<StaffSession> {
   return {
     sessionId: "sess_test",
     userId: id,
-    email: "admin-test@quantumforgelabs.com",
+    email: "admin-test@wicrypt.com",
     name: "Test Super Admin",
     role: "admin",
     canPublish: true,

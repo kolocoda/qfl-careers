@@ -43,7 +43,7 @@ async function seedStaffRoster() {
   await db.insert(users).values([
     {
       id: adminActiveId,
-      email: "admin-active@quantumforgelabs.com",
+      email: "admin-active@wicrypt.com",
       name: "Active Admin",
       role: "admin",
       passwordHash: hashPassword("StrongPass!2026A"),
@@ -51,7 +51,7 @@ async function seedStaffRoster() {
     },
     {
       id: adminDisabledId,
-      email: "admin-disabled@quantumforgelabs.com",
+      email: "admin-disabled@wicrypt.com",
       name: "Disabled Admin",
       role: "admin",
       passwordHash: hashPassword("StrongPass!2026B"),
@@ -59,7 +59,7 @@ async function seedStaffRoster() {
     },
     {
       id: recruiterId,
-      email: "recruiter@quantumforgelabs.com",
+      email: "recruiter@wicrypt.com",
       name: "Recruiter Staff",
       role: "recruiter",
       passwordHash: hashPassword("StrongPass!2026C"),
@@ -72,19 +72,19 @@ async function seedStaffRoster() {
 describe("AEGIS Critical-Threat Email Alerts (T1–T4) & Policy Auto-Responder", () => {
   it("resolves ONLY active admins (never recruiters/deactivated/system_bot) and falls back cleanly when zero admins exist", async () => {
     await resetTestDatabase();
-    process.env.SECURITY_ALERT_FALLBACK_EMAIL = "soc-fallback@quantumforgelabs.com";
+    process.env.SECURITY_ALERT_FALLBACK_EMAIL = "soc-fallback@wicrypt.com";
 
     // Zero active admins -> fallback used
     const zeroRes = await resolveAlertRecipients("aegis_critical_alert");
     expect(zeroRes.zeroActiveAdmins).toBe(true);
     expect(zeroRes.usedFallback).toBe(true);
-    expect(zeroRes.recipients.map((r) => r.email)).toEqual(["soc-fallback@quantumforgelabs.com"]);
+    expect(zeroRes.recipients.map((r) => r.email)).toEqual(["soc-fallback@wicrypt.com"]);
 
     // Seed active admin + disabled admin + recruiter
     const { adminActiveId } = await seedStaffRoster();
     const activeRes = await resolveAlertRecipients("aegis_critical_alert");
     expect(activeRes.zeroActiveAdmins).toBe(false);
-    expect(activeRes.recipients.map((r) => r.email)).toEqual(["admin-active@quantumforgelabs.com"]);
+    expect(activeRes.recipients.map((r) => r.email)).toEqual(["admin-active@wicrypt.com"]);
 
     // User opts out of T2 auto-resolved -> T1 still includes them, T2 excludes them
     const db = await getDb();
@@ -94,7 +94,7 @@ describe("AEGIS Critical-Threat Email Alerts (T1–T4) & Policy Auto-Responder",
       .where(eq(users.id, adminActiveId));
 
     const t1Res = await resolveAlertRecipients("aegis_critical_alert");
-    expect(t1Res.recipients.map((r) => r.email)).toEqual(["admin-active@quantumforgelabs.com"]);
+    expect(t1Res.recipients.map((r) => r.email)).toEqual(["admin-active@wicrypt.com"]);
     const t2Res = await resolveAlertRecipients("aegis_auto_resolved");
     expect(t2Res.recipients).toHaveLength(0);
   });
@@ -132,7 +132,7 @@ describe("AEGIS Critical-Threat Email Alerts (T1–T4) & Policy Auto-Responder",
     expect(actions.every((a) => a.status === "executed" && a.verified)).toBe(true);
 
     const emails = await db.select().from(emailMessages);
-    expect(emails.every((e) => e.recipientEmail === "admin-active@quantumforgelabs.com")).toBe(true);
+    expect(emails.every((e) => e.recipientEmail === "admin-active@wicrypt.com")).toBe(true);
     const tplNames = emails.map((e) => e.templateName).sort();
     expect(tplNames).toEqual(["aegis_auto_resolved", "aegis_critical_alert"]);
 
@@ -262,7 +262,7 @@ describe("AEGIS Critical-Threat Email Alerts (T1–T4) & Policy Auto-Responder",
         sourceIp: "203.0.113.77",
         targetMethod: "GET",
         targetPath: "/api/v1/pro-admin/exports?q=<script>alert(1)</script>",
-        targetAccountMasked: "insider@quantumforgelabs.com",
+        targetAccountMasked: "insider@wicrypt.com",
         matchedRule: "cv_exfil_burst",
         payloadExcerpt: `<img src=x onerror=alert(1)> http://evil.example.com/steal ${"A".repeat(400)}`,
         plainSummary: "Abnormal bulk export burst detected from 203.0.113.77.",
@@ -277,7 +277,7 @@ describe("AEGIS Critical-Threat Email Alerts (T1–T4) & Policy Auto-Responder",
     expect(t1.htmlBody).not.toContain("<img src=x");
     expect(t1.htmlBody).toContain("203[.]0[.]113[.]77");
     expect(t1.htmlBody).toContain("hxxp://evil.example.com/steal");
-    expect(t1.htmlBody).toContain("in***@quantumforgelabs.com");
+    expect(t1.htmlBody).toContain("in***@wicrypt.com");
     expect(t1.textBody).toContain(NDPA_72H_BREACH_NOTICE);
     expect(t1.htmlBody).toContain("Do not forward: contains security details");
     // Ensure zero remote tracking pixels (only QFL brand logo images)

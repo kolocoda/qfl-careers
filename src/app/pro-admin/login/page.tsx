@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Fingerprint, ArrowRight, KeyRound } from "lucide-react";
+import { ThemeControl } from "@/components/ThemeControl";
 import { staffAuth, verifyStaffPasskey } from "@/lib/passkey-client";
 
 const steps = {
@@ -80,13 +81,19 @@ export default function AdminLoginPage() {
   const login = step === "login" || step === "ready";
   const identify = step === "setup" || step === "recovery";
   return (
-    <main id="main-content" className="staff-login">
+    <main id="main-content" data-staff-theme className="staff-login">
       <aside>
-        <Link href="/"><img src="/brand/lockup.png" width="218" alt="Quantum Forge Labs careers"/></Link>
+        <Link href="/"><img src="/brand/lockup-white.png" width="218" alt="Quantum Forge Labs careers"/></Link>
         <p className="eyebrow">Recruitment workspace</p>
       </aside>
       <div className="login-content">
-        <Link href="/" className="lg:hidden"><img src="/brand/wordmark.png" width="180" alt="Quantum Forge Labs careers"/></Link>
+        <div className="login-toolbar">
+          <Link href="/" className="lg:hidden" aria-label="Quantum Forge Labs careers home">
+            <img className="login-logo-light" src="/brand/wordmark.png" width="180" alt="" />
+            <img className="login-logo-dark" src="/brand/lockup-white.png" width="180" alt="" />
+          </Link>
+          <ThemeControl />
+        </div>
         <h1 aria-live="polite">{steps[step][0]}</h1>
         <p className="mt-3 text-slate-600 leading-relaxed">{steps[step][1]}</p>
         {["verify", "password", "register"].includes(step) && <p className="mt-2 text-sm font-semibold break-all">{email}</p>}

@@ -137,9 +137,11 @@ export async function POST(req: NextRequest) {
 
     // Constant-time password check (run dummy verify when user doesn't exist to equalise timing)
     const passwordOk = verifyPassword(parsed.password || "", user?.passwordHash ?? "scrypt$00000000000000000000000000000000$00");
-    const [key] = user ? await db.select().from(staffPasskeys).where(eq(staffPasskeys.userId, user.id)) : [];
+    const [key] = user
+      ? await db.select({ id: staffPasskeys.id }).from(staffPasskeys).where(eq(staffPasskeys.userId, user.id)).limit(1)
+      : [];
     const recoveryHash = parsed.recoveryCode && sha256(parsed.recoveryCode);
-    const recovering = Boolean(user?.role === "admin" && recoveryHash && key?.recoveryHashes.includes(recoveryHash));
+    const recovering = Boolean(user?.role === "admin" && recoveryHash && user.recoveryHashes.includes(recoveryHash));
     const usable = !user?.temporaryPasswordUntil || user.temporaryPasswordUntil > now;
     // An enrolled account cannot use its password alone to start a new enrolment.
     if (!user?.isActive || (!recovering && (key || !usable || !passwordOk))) {
@@ -276,21 +278,22 @@ export async function POST(req: NextRequest) {
     const changePassword = recovering || Boolean(user.temporaryPasswordUntil);
     await withTransaction(async tx => {
       const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("update");
-      const [activeKey] = await tx.select().from(staffPasskeys).where(eq(staffPasskeys.userId, user.id));
+      const [activeKey] = await tx.select({ id: staffPasskeys.id }).from(staffPasskeys).where(eq(staffPasskeys.userId, user.id)).limit(1);
       if (!current?.isActive || (current.lockedUntil && current.lockedUntil > new Date()) || current.passwordHash !== user.passwordHash ||
           (needsCode && (current.mfaCodeHash !== user.mfaCodeHash || !current.mfaCodeExpiresAt || current.mfaCodeExpiresAt <= new Date())) ||
-          (recovering ? !recoveryHash || current.role !== "admin" || !activeKey?.recoveryHashes.includes(recoveryHash)
+          (recovering ? !recoveryHash || current.role !== "admin" || !current.recoveryHashes.includes(recoveryHash)
             : activeKey || (current.temporaryPasswordUntil && current.temporaryPasswordUntil <= new Date()))) {
         throw new AuthError(401, "SETUP_EXPIRED", "Please start account setup again.");
       }
       if (recovering) {
-        await tx.update(staffPasskeys).set({ recoveryHashes: activeKey.recoveryHashes.filter(h => h !== recoveryHash) })
-          .where(eq(staffPasskeys.userId, current.id));
         await endAccess(tx, current.id);
         await queueStaffNotice(tx, current, "staff_recovery");
       }
       await tx.update(users).set({
         ...clearSetup, setupTokenHash: sha256(ticket), setupExpiresAt: expiresAt,
+        ...(recovering && recoveryHash
+          ? { recoveryHashes: current.recoveryHashes.filter(h => h !== recoveryHash) }
+          : {}),
         // An expired timestamp blocks replay until the owner sets a permanent password.
         temporaryPasswordUntil: changePassword ? new Date(0) : null,
         failedLoginCount: 0, lockedUntil: null, updatedAt: new Date(),

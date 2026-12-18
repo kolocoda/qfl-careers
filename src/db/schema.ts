@@ -10,6 +10,7 @@ import {
   uniqueIndex,
   index,
   check,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -45,6 +46,8 @@ export const users = pgTable("users", {
   mfaCodeExpiresAt: timestamp("mfa_code_expires_at", { withTimezone: true }),
   aegisNotifyT2AutoResolved: boolean("aegis_notify_t2_auto_resolved").notNull().default(true),
   aegisNotifyT4Digest: boolean("aegis_notify_t4_digest").notNull().default(true),
+  notificationsReadBefore: timestamp("notifications_read_before", { withTimezone: true }).notNull().defaultNow(),
+  recoveryHashes: jsonb("recovery_hashes").$type<string[]>().notNull().default([]),
   isActive: boolean("is_active").notNull().default(true),
   invitedBy: text("invited_by"),
   lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
@@ -52,14 +55,21 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const staffPasskeys = pgTable("staff_passkeys", {
-  id: text("id").primaryKey(),
-  userId: text("user_id").notNull().unique().references(() => users.id, { onDelete: "cascade" }),
-  publicKey: text("public_key").notNull(),
-  counter: bigint("counter", { mode: "number" }).notNull(),
-  recoveryHashes: jsonb("recovery_hashes").$type<string[]>().notNull().default([]),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const staffPasskeys = pgTable(
+  "staff_passkeys",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    publicKey: text("public_key").notNull(),
+    counter: bigint("counter", { mode: "number" }).notNull(),
+    label: text("label").notNull().default("Security Passkey"),
+    transports: jsonb("transports").$type<string[]>().notNull().default([]),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    recoveryHashes: jsonb("recovery_hashes").$type<string[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_staff_passkeys_user_id").on(t.userId)]
+);
 
 export const passkeyChallenges = pgTable("passkey_challenges", {
   tokenHash: text("token_hash").primaryKey(),
@@ -762,7 +772,10 @@ export const outbox = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("idx_outbox_due").on(t.status, t.dueAt)]
+  (t) => [
+    index("idx_outbox_due").on(t.status, t.dueAt),
+    index("idx_outbox_status_created").on(t.status, t.createdAt),
+  ]
 );
 
 export const emailMessages = pgTable(
@@ -1515,5 +1528,21 @@ export const securityRemediationActions = pgTable(
     index("idx_sec_remediation_executed").on(t.executedAt),
   ]
 );
+
+export const notificationReads = pgTable(
+  "notification_reads",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    notificationKey: text("notification_key").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.notificationKey] }),
+    index("idx_notification_reads_user_read").on(t.userId, t.readAt),
+  ]
+);
+
 
 

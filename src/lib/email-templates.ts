@@ -114,20 +114,30 @@ export function composeLetter(name: EmailTemplateName, v: Record<string, string>
     case "staff_invite":
       return {
         team: "Administration", section: "Staff invitation", headline: "Welcome to the recruitment workspace",
-        subject: "Welcome to QFL Careers — set up your staff account", preheader: "Your temporary password is provided separately and expires in 24 hours.",
+        subject: "Welcome to QFL Careers — set up your staff account",
+        preheader: "Use your single-use temporary password below within 24 hours to set up your account.",
         blocks: [`Hello ${need("staffName")},`, `Your QFL Careers account is ready. Your role is ${role()}.`,
-          "Your temporary password is provided separately. It works once and expires in 24 hours.",
-          "Choose “First sign-in or temporary password” and enter your work email and temporary password. Then verify your email, choose a new password and create your passkey.",
+          { label: "Temporary password (single-use, expires in 24 hours)", reference: need("temporaryPassword") },
+          "Choose “First sign-in or temporary password” and enter your work email and the temporary password above. Then verify your email, choose a new password and create your passkey.",
           v.setupNote?.trim() || "", { action: "Set up your account", url: need("loginUrl") },
-          "If you weren’t expecting this invitation, contact your administrator before signing in."],
+          "If you weren’t expecting this invitation, contact your administrator immediately and do not share this password."],
       };
     case "staff_reset":
+      return {
+        ...security, headline: "Your administrator has reset your access",
+        subject: "Your administrator has reset your access — QFL Careers",
+        preheader: "Use your single-use temporary password below within 24 hours to regain access.",
+        blocks: [`Hello ${need("staffName")},`,
+          "Your previous sessions and passkeys have ended. Use the single-use temporary password below within 24 hours to verify your email, choose a new password and create a new passkey.",
+          { label: "Temporary password (single-use, expires in 24 hours)", reference: need("temporaryPassword") },
+          { action: "Reset and sign in", url: need("loginUrl") },
+          "If you didn’t expect this, contact your administrator immediately."],
+      };
     case "password_changed":
     case "passkey_registered":
     case "passkey_removed":
     case "staff_recovery": {
       const [headline, message] = {
-        staff_reset: ["Your administrator has reset your access", "Your sessions have ended. Obtain your single-use temporary password directly from your administrator. It expires in 24 hours. Verify your email, change the password and create a passkey."],
         password_changed: ["Your staff password has changed", "Your workspace password was updated. Complete passkey setup before signing in."],
         passkey_registered: ["Your passkey is ready", "Use your passkey to sign in to QFL Careers and to confirm sensitive actions."],
         passkey_removed: ["Your passkey was removed", "The previous passkey and recovery codes for your workspace account no longer work."],
