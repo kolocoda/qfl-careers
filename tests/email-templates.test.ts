@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { maskSecretTokensInText } from "@/lib/crypto";
+import { maskSecretTokensInText, randomToken } from "@/lib/crypto";
 import { renderEmailTemplate, templateNames } from "@/lib/email-templates";
 import { TEST_NOTICE } from "@/lib/email-layout";
 import { renderSamples, sampleOrigin } from "../scripts/email-samples";
@@ -94,7 +94,7 @@ describe("Careers email", () => {
 
   it.each(["staff_invite", "staff_reset"] as const)("includes temporaryPassword in %s email while redacting staff views", name => {
     vi.stubEnv("APP_ORIGIN", sampleOrigin);
-    const temporaryPassword = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6";
+    const temporaryPassword = randomToken(16);
     const mail = renderEmailTemplate(name, {
       staffName: "Chris",
       role: "Administrator",

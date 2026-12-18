@@ -19,7 +19,7 @@ import {
   users,
 } from "@/db/schema";
 import { createStaffSession, resolveSessionFromToken, SESSION_COOKIE_NAME } from "@/lib/auth";
-import { hashPassword, newId, sha256 } from "@/lib/crypto";
+import { hashPassword, newId, randomToken, sha256 } from "@/lib/crypto";
 import { CHALLENGE_COOKIE } from "@/lib/passkey-origin";
 import { evaluateSecurityPosture, invalidateAegisTopbarCache } from "@/services/aegis-service";
 import { GET as topbarStatusGet } from "@/app/api/v1/pro-admin/topbar-status/route";
@@ -549,7 +549,7 @@ describe("Top-Bar Countdown, Notifications Center, AEGIS Status & Profile Multi-
   it("supports Profile display-name update, multi-passkey enrollment/step-up/revocation guards, and accurate posture counts", async () => {
     const db = await getDb();
     const adminId = newId("usr");
-    const recoverySecret = "admin-recovery-code-1234";
+    const recoverySecret = randomToken(16);
     await db.insert(users).values({
       id: adminId,
       email: "profile-admin@qfl.invalid",

@@ -14,6 +14,7 @@
     "db:seed:demo": "tsx src/db/seed-demo.ts",
     "db:seed:aegis": "tsx src/db/seed-aegis-demo.ts",
     "email:preview": "node --import tsx scripts/email-preview.ts",
+    "security:check": "node scripts/security-check.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },

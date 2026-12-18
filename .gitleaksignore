@@ -3,3 +3,5 @@
 af7d5f1e3745dddbeeccd6d101b3351ca8646b5b:tests/staff-passkeys.test.ts:generic-api-key:17
 # A12 blank CV submission idempotency key.
 46ccb399851806dad75bbe56db52f78e2825f1ff:tests/acceptance-a01-a18.test.ts:generic-api-key:890
+# Staff invite/reset email template unit test fixture (generated via randomToken at runtime in current tests).
+2c409e7d9c309d44f734ec07685b46cb920e1bfb:tests/email-templates.test.ts:generic-api-key:97

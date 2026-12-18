@@ -1,0 +1,16 @@
+title = "QFL Careers Gitleaks Config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude local untracked secrets/artifacts and build outputs when scanning working tree"
+paths = [
+  '''^\.env\.local$''',
+  '''^\.env\..*\.local$''',
+  '''^\.local-data/''',
+  '''^\.next/''',
+  '''^\.vercel/''',
+  '''^node_modules/''',
+  '''^pnpm-lock\.yaml$''',
+]
