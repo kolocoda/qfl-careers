@@ -1,5 +1,7 @@
 "use client";
 
+import { staffFetch } from "@/lib/passkey-client";
+
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -196,6 +198,16 @@ interface DetailPayload {
     status: string;
     createdAt: string;
   }>;
+  reapplyBlocks?: Array<{
+    id: string;
+    scope: string;
+    postingId: string | null;
+    reason: string;
+    blockedByName: string;
+    blockedAt: string;
+    liftedAt: string | null;
+    liftReason: string | null;
+  }>;
 }
 
 const STAGES = [
@@ -205,6 +217,8 @@ const STAGES = [
   "offer",
   "hired",
   "rejected",
+  "removed",
+  "disqualified",
   "declined",
   "withdrawn",
 ] as const;
@@ -265,9 +279,7 @@ export function ApplicationDetailClient({
   const [emailTemplate, setEmailTemplate] = useState<"shortlist_update" | "interview_invite" | "rejection_notice">(
     "shortlist_update"
   );
-  const [emailMessage, setEmailMessage] = useState(
-    "Thank you for your application. Our hiring team would like to share an update regarding your next step."
-  );
+  const [emailMessage, setEmailMessage] = useState("");
   const [emailPreview, setEmailPreview] = useState<{ subject: string; textBody: string } | null>(null);
 
   // Referee request state
@@ -277,7 +289,7 @@ export function ApplicationDetailClient({
   const [refPerm, setRefPerm] = useState(false);
 
   const refreshDetail = async () => {
-    const res = await fetch(`/api/v1/admin/applications/${detail.application.id}`, { cache: "no-store" });
+    const res = await fetch(`/api/v1/pro-admin/applications/${detail.application.id}`, { cache: "no-store" });
     if (res.ok) {
       const next = (await res.json()) as DetailPayload;
       setDetail(next);
@@ -290,7 +302,7 @@ export function ApplicationDetailClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch(`/api/v1/admin/applications/${detail.application.id}`, {
+      const res = await staffFetch(`/api/v1/pro-admin/applications/${detail.application.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -318,7 +330,7 @@ export function ApplicationDetailClient({
   };
   const avail = detail.application.availability || {};
   const cv = detail.document;
-  const downloadUrl = cv?.canDownload ? `/api/v1/admin/documents/${cv.id}/download` : null;
+  const downloadUrl = cv?.canDownload ? `/api/v1/pro-admin/documents/${cv.id}/download` : null;
   const hasPdf = Boolean(downloadUrl && cv?.detectedMime === "application/pdf");
 
   function openReader(mode: "pdf" | "text") {
@@ -340,8 +352,8 @@ export function ApplicationDetailClient({
           <Link
             href={
               detail.application.intakeType === "interest" && canViewPosInterest
-                ? "/admin/interest"
-                : "/admin/applications"
+                ? "/pro-admin/interest"
+                : "/pro-admin/applications"
             }
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-orange-700"
           >
@@ -399,7 +411,7 @@ export function ApplicationDetailClient({
                 onClick={() => {
                   if (!contactRevealed) {
                     setContactRevealed(true);
-                    void fetch(`/api/v1/admin/applications/${detail.application.id}`, {
+                    void fetch(`/api/v1/pro-admin/applications/${detail.application.id}`, {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ action: "reveal_contact" }),
@@ -991,6 +1003,119 @@ export function ApplicationDetailClient({
                   className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 text-xs"
                 />
               </form>
+
+              {/* Non-destructive Remove from Job Offer & Disqualification Controls */}
+              <div className="mt-4 border-t border-slate-200 pt-4 space-y-3">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                    Remove from Job Offer / Reapply Controls
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    All options preserve the full applicant record and audit trail — no candidate data is deleted.
+                  </p>
+                </div>
+
+                {(detail.reapplyBlocks || []).filter((b) => !b.liftedAt).length > 0 && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 space-y-2 text-xs">
+                    {(detail.reapplyBlocks || [])
+                      .filter((b) => !b.liftedAt)
+                      .map((b) => (
+                        <div key={b.id} className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-red-900">
+                              Disqualified from reapplying ({b.scope === "global" ? "All QFL roles" : "This job offer"})
+                            </p>
+                            <p className="text-red-800 mt-0.5">
+                              Reason: &ldquo;{b.reason}&rdquo; · by {b.blockedByName}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              const liftReason = window.prompt("Reason for lifting this reapply disqualification:");
+                              if (!liftReason || liftReason.trim().length < 3) return;
+                              void postAction(
+                                {
+                                  action: "lift_disqualification",
+                                  blockId: b.id,
+                                  reason: liftReason.trim(),
+                                },
+                                "Reapply disqualification lifted (audit recorded)."
+                              );
+                            }}
+                            className="shrink-0 rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-900 hover:bg-red-100"
+                          >
+                            Lift block
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const reason = stageReason.trim() || window.prompt("Reason for removing applicant from this job offer:");
+                      if (!reason || reason.trim().length < 3) return;
+                      void postAction(
+                        {
+                          action: "remove_from_offer",
+                          mode: "remove_consideration",
+                          reason: reason.trim(),
+                        },
+                        "Applicant removed from consideration (record preserved)."
+                      );
+                      setStageReason("");
+                    }}
+                    className="min-h-[38px] rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    Remove from offer
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const reason = stageReason.trim() || window.prompt("Reason for disqualifying applicant from reapplying to this role:");
+                      if (!reason || reason.trim().length < 3) return;
+                      void postAction(
+                        {
+                          action: "remove_from_offer",
+                          mode: "disqualify_posting",
+                          reason: reason.trim(),
+                        },
+                        "Applicant disqualified from reapplying to this role (record preserved)."
+                      );
+                      setStageReason("");
+                    }}
+                    className="min-h-[38px] rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-900 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    Disqualify (this role)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const reason = stageReason.trim() || window.prompt("Reason for disqualifying applicant from reapplying across all QFL roles:");
+                      if (!reason || reason.trim().length < 3) return;
+                      void postAction(
+                        {
+                          action: "remove_from_offer",
+                          mode: "disqualify_global",
+                          reason: reason.trim(),
+                        },
+                        "Applicant disqualified from reapplying platform-wide (record preserved)."
+                      );
+                      setStageReason("");
+                    }}
+                    className="min-h-[38px] rounded-lg border border-red-600 bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                  >
+                    Disqualify (all QFL)
+                  </button>
+                </div>
+              </div>
             </section>
           )}
 
@@ -1003,9 +1128,11 @@ export function ApplicationDetailClient({
               </div>
               <select
                 value={emailTemplate}
-                onChange={(e) =>
-                  setEmailTemplate(e.target.value as "shortlist_update" | "interview_invite" | "rejection_notice")
-                }
+                disabled={busy}
+                onChange={(e) => {
+                  setEmailTemplate(e.target.value as typeof emailTemplate);
+                  setEmailPreview(null);
+                }}
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
               >
                 <option value="shortlist_update">Shortlist Update</option>
@@ -1015,13 +1142,21 @@ export function ApplicationDetailClient({
               <textarea
                 rows={3}
                 value={emailMessage}
-                onChange={(e) => setEmailMessage(e.target.value)}
+                disabled={busy}
+                maxLength={4000}
+                placeholder={emailTemplate === "interview_invite"
+                  ? "Include the date, time in WAT, venue or joining instructions."
+                  : "Add a personal message for the candidate."}
+                onChange={(e) => {
+                  setEmailMessage(e.target.value);
+                  setEmailPreview(null);
+                }}
                 className="w-full rounded-lg border border-slate-300 p-3 text-xs text-slate-900"
               />
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || emailMessage.trim().length < 5}
                   onClick={async () => {
                     const res = await postAction(
                       {
@@ -1042,7 +1177,7 @@ export function ApplicationDetailClient({
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !emailPreview}
                   onClick={() => {
                     void postAction(
                       {

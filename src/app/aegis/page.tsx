@@ -7,8 +7,8 @@ export const dynamic = "force-dynamic";
 
 export default async function AegisAliasPage() {
   const session = await getServerStaffSession();
-  if (!session) redirect("/admin/login");
+  if (!session) redirect("/pro-admin/login");
   const caps = getAdminCapabilities(session);
-  if (!caps.canViewAegis) redirect("/admin");
-  redirect("/admin/aegis");
+  if (!caps.canViewAegis) redirect("/pro-admin");
+  redirect("/pro-admin/aegis");
 }

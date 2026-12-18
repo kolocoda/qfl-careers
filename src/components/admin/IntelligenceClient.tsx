@@ -314,11 +314,13 @@ function SimpleMarkdown({ content }: { content: string }) {
 
 export function IntelligenceClient({
   initialModels,
+  currentUserId,
   canViewAllConversations,
   canViewAllUsage,
   hasOpenAiKey,
 }: {
   initialModels: ModelOption[];
+  currentUserId: string;
   canViewAllConversations: boolean;
   canViewAllUsage: boolean;
   hasOpenAiKey: boolean;
@@ -361,7 +363,7 @@ export function IntelligenceClient({
   const [usageSort, setUsageSort] = useState<"cost" | "tokens" | "name">("cost");
 
   const loadMonthlyUsage = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/intelligence/usage?scope=me", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/intelligence/usage?scope=me", { cache: "no-store" });
     if (res.ok) {
       const d = await res.json();
       setMonthlyUsage({ monthlyTokens: d.monthlyTokens || 0, monthlyCostUsd: d.monthlyCostUsd || 0 });
@@ -373,7 +375,7 @@ export function IntelligenceClient({
     const sp = new URLSearchParams();
     if (viewAllStaff) sp.set("all", "true");
     if (historySearch.trim()) sp.set("q", historySearch.trim());
-    const res = await fetch(`/api/v1/admin/intelligence/conversations?${sp.toString()}`, { cache: "no-store" });
+    const res = await fetch(`/api/v1/pro-admin/intelligence/conversations?${sp.toString()}`, { cache: "no-store" });
     if (res.ok) {
       const d = await res.json();
       setConversations(d.conversations || []);
@@ -383,7 +385,7 @@ export function IntelligenceClient({
   const openConversation = useCallback(async (id: string) => {
     setActiveConvId(id);
     setChatError(null);
-    const res = await fetch(`/api/v1/admin/intelligence/conversations/${id}`, { cache: "no-store" });
+    const res = await fetch(`/api/v1/pro-admin/intelligence/conversations/${id}`, { cache: "no-store" });
     if (res.ok) {
       const d = await res.json();
       setMessages(d.messages || []);
@@ -393,7 +395,7 @@ export function IntelligenceClient({
   }, []);
 
   const loadInsights = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/intelligence/insights", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/intelligence/insights", { cache: "no-store" });
     if (res.ok) {
       const d = await res.json();
       setInsights(d.insights || []);
@@ -402,7 +404,7 @@ export function IntelligenceClient({
 
   const loadUsageDashboard = useCallback(async () => {
     if (!canViewAllUsage) return;
-    const res = await fetch("/api/v1/admin/intelligence/usage?scope=admin", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/intelligence/usage?scope=admin", { cache: "no-store" });
     if (res.ok) {
       setUsageDashboard(await res.json());
     }
@@ -443,7 +445,7 @@ export function IntelligenceClient({
     let convId = activeConvId;
     try {
       if (!convId) {
-        const createRes = await fetch("/api/v1/admin/intelligence/conversations", {
+        const createRes = await fetch("/api/v1/pro-admin/intelligence/conversations", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ modelId: selectedModelId }),
@@ -465,7 +467,7 @@ export function IntelligenceClient({
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const res = await fetch(`/api/v1/admin/intelligence/conversations/${convId}/messages`, {
+      const res = await fetch(`/api/v1/pro-admin/intelligence/conversations/${convId}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: text, modelId: selectedModelId }),
@@ -562,7 +564,7 @@ export function IntelligenceClient({
   };
 
   const handleConvPatch = async (id: string, patch: Record<string, unknown>) => {
-    await fetch(`/api/v1/admin/intelligence/conversations/${id}`, {
+    await fetch(`/api/v1/pro-admin/intelligence/conversations/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -571,7 +573,7 @@ export function IntelligenceClient({
   };
 
   const handleConvDelete = async (id: string) => {
-    await fetch(`/api/v1/admin/intelligence/conversations/${id}`, { method: "DELETE" });
+    await fetch(`/api/v1/pro-admin/intelligence/conversations/${id}`, { method: "DELETE" });
     if (activeConvId === id) startNewChat();
     await loadConversations();
   };
@@ -579,7 +581,7 @@ export function IntelligenceClient({
   const handleGenerateInsights = async () => {
     setInsightsBusy(true);
     try {
-      await fetch("/api/v1/admin/intelligence/insights", {
+      await fetch("/api/v1/pro-admin/intelligence/insights", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ scheduleType: "on_demand" }),
@@ -608,7 +610,7 @@ export function IntelligenceClient({
         <div>
           <h1>Intelligence</h1>
           <p className="text-sm text-slate-600">
-            Read-only recruitment analyst powered by Sol &amp; Terra — scoped strictly to your assigned requisitions.
+            Read-only recruitment analyst powered by Sol, Terra &amp; Luna — private per-user chat history with shared team reports.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -669,7 +671,7 @@ export function IntelligenceClient({
           <span>
             <strong className="text-slate-900">Local tool-preview mode:</strong> Set{" "}
             <code className="font-mono bg-slate-100 px-1">OPENAI_API_KEY</code> in{" "}
-            <code className="font-mono bg-slate-100 px-1">.env.local</code> for live Sol &amp; Terra streaming. Database tools, saved reports, and insights are active now.
+            <code className="font-mono bg-slate-100 px-1">.env.local</code> for live Sol, Terra &amp; Luna streaming. Database tools, shared reports, and insights are active now.
           </span>
         </div>
       )}
@@ -769,35 +771,37 @@ export function IntelligenceClient({
                                   <span className="text-[10px] font-normal text-slate-400">{c.ownerName}</span>
                                 )}
                               </button>
-                              <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                                <button
-                                  type="button"
-                                  title={c.pinned ? "Unpin" : "Pin"}
-                                  onClick={() => void handleConvPatch(c.id, { pinned: !c.pinned })}
-                                  className={`p-1 rounded hover:bg-slate-200 ${c.pinned ? "text-orange-600" : "text-slate-400"}`}
-                                >
-                                  <Pin className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  title="Rename"
-                                  onClick={() => {
-                                    setRenamingId(c.id);
-                                    setRenameDraft(c.title);
-                                  }}
-                                  className="p-1 rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  title="Delete"
-                                  onClick={() => void handleConvDelete(c.id)}
-                                  className="p-1 rounded text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
+                              {c.userId === currentUserId && (
+                                <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    title={c.pinned ? "Unpin" : "Pin"}
+                                    onClick={() => void handleConvPatch(c.id, { pinned: !c.pinned })}
+                                    className={`p-1 rounded hover:bg-slate-200 ${c.pinned ? "text-orange-600" : "text-slate-400"}`}
+                                  >
+                                    <Pin className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Rename"
+                                    onClick={() => {
+                                      setRenamingId(c.id);
+                                      setRenameDraft(c.title);
+                                    }}
+                                    className="p-1 rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Delete"
+                                    onClick={() => void handleConvDelete(c.id)}
+                                    className="p-1 rounded text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
                             </>
                           )}
                         </div>
@@ -854,7 +858,7 @@ export function IntelligenceClient({
                     </div>
                     <h2 className="text-lg font-semibold text-slate-900">Ask QFL Intelligence</h2>
                     <p className="text-xs text-slate-500 max-w-md mx-auto">
-                      Query live recruitment data, inspect bottlenecks, search CVs within your permissions, or build exportable reports on the fly using Sol or Terra.
+                      Query live recruitment data, inspect bottlenecks, search CVs within your permissions, or build shared exportable reports using Sol, Terra, or Luna.
                     </p>
                   </div>
                   <div className="grid gap-2.5 sm:grid-cols-2">
@@ -955,6 +959,20 @@ export function IntelligenceClient({
             </div>
 
             {/* Composer */}
+            {activeConvId && conversations.find((c) => c.id === activeConvId && c.userId !== currentUserId) ? (
+              <div className="border-t border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 flex items-center justify-between gap-2">
+                <span>
+                  <strong>Read-only audit view</strong> — chat history is segmented per admin user. Start your own chat to continue prompting.
+                </span>
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  className="shrink-0 rounded bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  New chat
+                </button>
+              </div>
+            ) : (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -997,6 +1015,7 @@ export function IntelligenceClient({
                 )}
               </div>
             </form>
+            )}
           </section>
         </div>
       )}
@@ -1110,7 +1129,7 @@ export function IntelligenceClient({
                 Refresh
               </button>
               <a
-                href="/api/v1/admin/intelligence/usage?format=csv"
+                href="/api/v1/pro-admin/intelligence/usage?format=csv"
                 className="min-h-[36px] inline-flex items-center gap-1.5 rounded bg-[#14171a] px-3.5 text-xs font-semibold text-white"
               >
                 <Download className="h-3.5 w-3.5" />

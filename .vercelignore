@@ -1,0 +1,8 @@
+.env*
+.local-data/
+.pnpm-store/
+.dev/
+output/
+coverage/
+tsconfig.tsbuildinfo
+*.log

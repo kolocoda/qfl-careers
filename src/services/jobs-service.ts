@@ -1,5 +1,5 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
-import { getDb, withTransaction } from "@/db/client";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { getDb, withTransaction, txQuery } from "@/db/client";
 import {
   auditLog,
   postings,
@@ -16,7 +16,8 @@ import {
 } from "@/db/schema";
 import { newId } from "@/lib/crypto";
 import { draftRubricFromProfile } from "@/lib/ai/evaluator";
-import type { StaffSession } from "@/lib/auth";
+import { getScopedRequisitionIds, type StaffSession } from "@/lib/auth";
+import { getAdminCapabilities } from "@/lib/admin-capabilities";
 
 export class DomainError extends Error {
   status: number;
@@ -54,7 +55,7 @@ export function computeEffectivePublicStatus(
   if (posting.state === "draft" || posting.state === "awaiting_approval" || posting.state === "withdrawn" || posting.state === "archived") {
     return "unavailable";
   }
-  if (posting.state === "paused") {
+  if (posting.state === "paused" && !(posting.closesAt && posting.closesAt <= now)) {
     return "paused";
   }
   if (posting.state === "closed") {
@@ -112,6 +113,9 @@ export function buildPublicContentFromProfile(
     reportsTo: profile.reportsTo,
     engagement: req?.engagement || profile.engagement,
     classification: profile.classification as PostingPublicContent["classification"],
+    aboutQfl:
+      jd.aboutQfl ||
+      "Quantum Forge Labs is building an electronics manufacturing operation in Enugu, Nigeria. Its portfolio covers LED lighting and telecom equipment, with point-of-sale devices in development. The plant is designed to connect product engineering, surface-mount technology (SMT) and assembly with local service and support.",
     overview: jd.overview,
     responsibilities: jd.responsibilities,
     decisionAuthority: jd.decisionAuthority,
@@ -150,6 +154,8 @@ export async function createRequisitionAndPostingFromProfile(input: {
   slug?: string;
   salaryMin?: number;
   salaryMax?: number;
+  opensAt?: Date | null;
+  closesAt?: Date | null;
   actor: StaffSession;
 }) {
   return withTransaction(async (tx) => {
@@ -248,6 +254,8 @@ export async function createRequisitionAndPostingFromProfile(input: {
       slug,
       state: "draft",
       cycle,
+      opensAt: input.opensAt ?? null,
+      closesAt: input.closesAt ?? null,
       currentVersionId: versionId,
     });
 
@@ -294,7 +302,7 @@ export async function approveRequisitionGates(input: {
   actor: StaffSession;
 }) {
   return withTransaction(async (tx) => {
-    const rows = await tx.select().from(requisitions).where(eq(requisitions.id, input.requisitionId)).limit(1);
+    const rows = await tx.select().from(requisitions).where(eq(requisitions.id, input.requisitionId)).limit(1).for("update");
     const req = rows[0];
     if (!req) throw new DomainError(404, "REQUISITION_NOT_FOUND", "Requisition not found.");
 
@@ -336,14 +344,16 @@ export async function approveRequisitionGates(input: {
 
 export async function transitionPostingState(input: {
   postingId: string;
-  action: "publish" | "schedule" | "pause" | "resume" | "close" | "withdraw";
+  action: "publish" | "schedule" | "pause" | "resume" | "close" | "reopen" | "withdraw" | "window" | "apply_revision";
+  expectedVersion?: number;
+  revisionId?: string;
   opensAt?: Date | null;
   closesAt?: Date | null;
   reason?: string;
   actor: StaffSession;
 }) {
   return withTransaction(async (tx) => {
-    const rows = await tx.select().from(postings).where(eq(postings.id, input.postingId)).limit(1);
+    const rows = await tx.select().from(postings).where(eq(postings.id, input.postingId)).limit(1).for("update");
     const posting = rows[0];
     if (!posting) throw new DomainError(404, "POSTING_NOT_FOUND", "Posting not found.");
 
@@ -352,11 +362,52 @@ export async function transitionPostingState(input: {
     }
 
     const now = new Date();
+    if (input.expectedVersion !== undefined && posting.version !== input.expectedVersion) {
+      throw new DomainError(409, "STALE_POSTING", "This listing has changed. Refresh before continuing.");
+    }
+    const current = computeEffectivePublicStatus(posting, now);
+    if ((input.action === "pause" && current !== "open") ||
+        (input.action === "resume" && posting.state !== "paused") ||
+        (input.action === "reopen" && posting.state !== "closed" && posting.state !== "withdrawn" && current !== "closed") ||
+        (input.action === "close" && !posting.publishedAt)) {
+      throw new DomainError(409, "INVALID_STATE", "This action is unavailable for the current listing.");
+    }
     let nextState = posting.state;
     let opensAt = posting.opensAt;
     let closesAt = posting.closesAt;
 
-    if (input.action === "publish" || input.action === "schedule" || input.action === "resume") {
+    if (input.action === "apply_revision") {
+      const [revision] = await tx.select().from(postingVersions).where(eq(postingVersions.postingId, posting.id))
+        .orderBy(desc(postingVersions.versionNumber)).limit(1);
+      if (!posting.publishedAt || !revision || revision.id !== input.revisionId || revision.id === posting.currentVersionId) {
+        throw new DomainError(409, "STALE_REVISION", "Refresh to review the latest revision before applying it.");
+      }
+      const [updated] = await tx.update(postings).set({
+        currentVersionId: revision.id, version: posting.version + 1, updatedAt: now,
+        contentApprovedBy: input.actor.userId, contentApprovedAt: now,
+      }).where(eq(postings.id, posting.id)).returning();
+      if (posting.requisitionId) {
+        await tx.update(requisitions).set({
+          ...requisitionFields(revision.publicContent), contentApprovedAt: now,
+          contentApprovedBy: input.actor.userId, updatedAt: now, version: sql`${requisitions.version} + 1`,
+        }).where(eq(requisitions.id, posting.requisitionId));
+      }
+      await tx.insert(auditLog).values({
+        id: newId("aud"), actorId: input.actor.userId, actorRole: input.actor.role, action: "posting:apply_revision",
+        entityType: "posting", entityId: posting.id, metadata: { revisionId: revision.id, previousId: posting.currentVersionId },
+      });
+      return updated;
+    }
+    if (input.action === "window") {
+      if (input.opensAt !== undefined) opensAt = input.opensAt;
+      if (input.closesAt !== undefined) closesAt = input.closesAt;
+      if (posting.state === "scheduled" && current === "unavailable" && (!opensAt || opensAt <= now) && input.opensAt !== undefined) {
+        throw new DomainError(422, "INVALID_SCHEDULE", "Select a future opening time.");
+      }
+      if (posting.state === "closed" || posting.state === "withdrawn" || posting.state === "archived") {
+        throw new DomainError(422, "CLOSED", "Use Reopen to set a new window for a closed listing.");
+      }
+    } else if (input.action === "publish" || input.action === "schedule" || input.action === "resume" || input.action === "reopen") {
       if (posting.intakeType === "application") {
         if (!posting.requisitionId) {
           throw new DomainError(422, "REQUISITION_REQUIRED", "An approved requisition is required before publishing an employment role.");
@@ -386,11 +437,17 @@ export async function transitionPostingState(input: {
 
       if (input.opensAt !== undefined) opensAt = input.opensAt;
       if (input.closesAt !== undefined) closesAt = input.closesAt;
+      else if (input.action === "reopen" && closesAt && closesAt <= now) {
+        closesAt = null;
+      }
       if (opensAt && closesAt && closesAt <= opensAt) {
         throw new DomainError(422, "INVALID_SCHEDULE", "Closing date must be after opening date.");
       }
 
-      if (input.action === "schedule" && opensAt && opensAt > now) {
+      if (input.action === "schedule" && (!opensAt || opensAt <= now)) {
+        throw new DomainError(422, "INVALID_SCHEDULE", "Choose an opening time in the future.");
+      }
+      if (opensAt && opensAt > now) {
         nextState = "scheduled";
       } else {
         nextState = "open";
@@ -405,14 +462,20 @@ export async function transitionPostingState(input: {
       nextState = "withdrawn";
     }
 
+    if (["window", "publish", "schedule", "resume", "reopen"].includes(input.action) &&
+        ((opensAt && !Number.isFinite(opensAt.getTime())) ||
+         (closesAt && (!Number.isFinite(closesAt.getTime()) || closesAt <= now || (opensAt && closesAt <= opensAt))))) {
+      throw new DomainError(422, "INVALID_SCHEDULE", "The deadline must be in the future and after opening.");
+    }
+    const publishing = input.action === "publish" || input.action === "schedule" || input.action === "reopen";
     await tx
       .update(postings)
       .set({
         state: nextState,
         opensAt,
         closesAt,
-        publishedAt: nextState === "open" || nextState === "scheduled" ? posting.publishedAt || now : posting.publishedAt,
-        publishedBy: nextState === "open" || nextState === "scheduled" ? input.actor.userId : posting.publishedBy,
+        publishedAt: publishing ? posting.publishedAt || now : posting.publishedAt,
+        publishedBy: publishing ? input.actor.userId : posting.publishedBy,
         withdrawalReason: input.action === "withdraw" ? input.reason || "Withdrawn by HR" : posting.withdrawalReason,
         version: posting.version + 1,
         updatedAt: now,
@@ -444,7 +507,19 @@ export async function transitionPostingState(input: {
  * Updates questions by creating an immutable new posting_version so earlier accepted submissions
  * preserve their exact question snapshots while stale in-flight forms receive 409 recovery (A07).
  */
+function requisitionFields(c: PostingPublicContent) {
+  const { title, department, productLine, location, workPattern, workArrangement, engagement } = c;
+  return { title, department, productLine, location, workPattern, workArrangement, engagement };
+}
+
 export async function updatePostingQuestions(input: {
+  stageRevision?: boolean;
+  publishImmediately?: boolean;
+  keepApproved?: boolean;
+  expectedVersionId?: string;
+  description?: Partial<Omit<PostingPublicContent, "compensationDisplay" | "classification">> & {
+    compensationDisplay?: Partial<PostingPublicContent["compensationDisplay"]>;
+  };
   postingId: string;
   questions: {
     type: "short_text" | "long_text" | "numeric" | "single_choice" | "multi_choice";
@@ -461,7 +536,7 @@ export async function updatePostingQuestions(input: {
   actor: StaffSession;
 }) {
   return withTransaction(async (tx) => {
-    const pRows = await tx.select().from(postings).where(eq(postings.id, input.postingId)).limit(1);
+    const pRows = await tx.select().from(postings).where(eq(postings.id, input.postingId)).limit(1).for("update");
     const posting = pRows[0];
     if (!posting || !posting.currentVersionId) {
       throw new DomainError(404, "POSTING_NOT_FOUND", "Posting not found.");
@@ -470,11 +545,39 @@ export async function updatePostingQuestions(input: {
     const curVerRows = await tx
       .select()
       .from(postingVersions)
-      .where(eq(postingVersions.id, posting.currentVersionId))
-      .limit(1);
+      .where(eq(postingVersions.postingId, posting.id))
+      .orderBy(desc(postingVersions.versionNumber)).limit(1);
     const curVer = curVerRows[0];
     if (!curVer) throw new DomainError(404, "VERSION_NOT_FOUND", "Current posting version missing.");
 
+    if (input.expectedVersionId && curVer.id !== input.expectedVersionId) {
+      throw new DomainError(409, "STALE_VERSION", "Someone saved a newer revision. Reload before editing.");
+    }
+    const pending = Boolean(input.stageRevision && !input.publishImmediately && !!posting.publishedAt);
+    const { compensationDisplay: compPatch, ...descRest } = input.description || {};
+    const mergedComp = compPatch
+      ? { ...curVer.publicContent.compensationDisplay, ...compPatch }
+      : curVer.publicContent.compensationDisplay;
+    const publicContent: PostingPublicContent = {
+      ...curVer.publicContent,
+      ...descRest,
+      compensationDisplay: mergedComp,
+      evidencePrompt: input.questions[0]?.prompt || curVer.publicContent.evidencePrompt,
+    };
+    if (!pending && input.description && posting.requisitionId) {
+      const shouldKeepApproval =
+        Boolean(input.keepApproved) &&
+        (input.actor.role === "admin" || input.actor.canPublish);
+      const now = new Date();
+      await tx.update(requisitions).set({
+        ...requisitionFields(publicContent),
+        ...(shouldKeepApproval
+          ? { contentApprovedAt: now, contentApprovedBy: input.actor.userId }
+          : {}),
+        updatedAt: now,
+        version: sql`${requisitions.version} + 1`,
+      }).where(eq(requisitions.id, posting.requisitionId));
+    }
     const newVerId = newId("pver");
     const nextVersionNumber = curVer.versionNumber + 1;
 
@@ -482,7 +585,7 @@ export async function updatePostingQuestions(input: {
       id: newVerId,
       postingId: posting.id,
       versionNumber: nextVersionNumber,
-      publicContent: curVer.publicContent,
+      publicContent,
       createdBy: input.actor.userId,
     });
 
@@ -508,7 +611,7 @@ export async function updatePostingQuestions(input: {
     await tx
       .update(postings)
       .set({
-        currentVersionId: newVerId,
+        currentVersionId: pending ? posting.currentVersionId : newVerId,
         version: posting.version + 1,
         updatedAt: new Date(),
       })
@@ -518,7 +621,7 @@ export async function updatePostingQuestions(input: {
       id: newId("aud"),
       actorId: input.actor.userId,
       actorRole: input.actor.role,
-      action: "posting:update_questions",
+      action: input.description ? "posting:save_revision" : "posting:update_questions",
       entityType: "posting",
       entityId: posting.id,
       metadata: { newVersionId: newVerId, versionNumber: nextVersionNumber, count: input.questions.length },
@@ -530,6 +633,7 @@ export async function updatePostingQuestions(input: {
 
 export async function saveAndApproveRubric(input: {
   requisitionId: string;
+  expectedRubricId?: string;
   mustHaves: RubricMustHave[];
   criteria: RubricCriterion[];
   strongFitThreshold?: number;
@@ -538,6 +642,13 @@ export async function saveAndApproveRubric(input: {
   approve: boolean;
   actor: StaffSession;
 }) {
+  if ((input.strongFitThreshold ?? 80) <= (input.potentialFitThreshold ?? 60)) {
+    throw new DomainError(422, "INVALID_THRESHOLDS", "Strong fit must be higher than potential fit.");
+  }
+  if (new Set(input.criteria.map(c => c.key)).size !== input.criteria.length ||
+      new Set(input.mustHaves.map(m => m.key)).size !== input.mustHaves.length) {
+    throw new DomainError(422, "DUPLICATE_KEYS", "Each criterion and requirement needs a unique key.");
+  }
   const totalWeight = input.criteria.reduce((sum, c) => sum + c.weight, 0);
   if (totalWeight !== 100) {
     throw new DomainError(
@@ -551,15 +662,18 @@ export async function saveAndApproveRubric(input: {
   }
 
   return withTransaction(async (tx) => {
-    const reqRows = await tx.select().from(requisitions).where(eq(requisitions.id, input.requisitionId)).limit(1);
+    const reqRows = await tx.select().from(requisitions).where(eq(requisitions.id, input.requisitionId)).limit(1).for("update");
     const req = reqRows[0];
     if (!req) throw new DomainError(404, "REQUISITION_NOT_FOUND", "Requisition not found.");
 
     const existing = await tx
-      .select({ v: rubricVersions.versionNumber })
+      .select({ id: rubricVersions.id, v: rubricVersions.versionNumber })
       .from(rubricVersions)
       .where(eq(rubricVersions.requisitionId, req.id));
     const nextVersion = Math.max(0, ...existing.map((e) => e.v)) + 1;
+    if (input.expectedRubricId && !existing.some(r => r.v === nextVersion - 1 && r.id === input.expectedRubricId)) {
+      throw new DomainError(409, "STALE_RUBRIC", "The rubric changed. Reload to see the latest version.");
+    }
     const rubricId = newId("rub");
     const now = new Date();
 
@@ -588,8 +702,24 @@ export async function saveAndApproveRubric(input: {
     if (input.approve) {
       await tx
         .update(requisitions)
-        .set({ activeRubricVersionId: rubricId, updatedAt: now })
+        .set({ activeRubricVersionId: rubricId, scoreSortingEnabled: true, updatedAt: now })
         .where(eq(requisitions.id, req.id));
+
+      // An application can arrive before approval. Resume only previously blocked scans.
+      if (!req.activeRubricVersionId) {
+        await txQuery(tx, sql`
+          INSERT INTO outbox (id, operation_key, topic, payload)
+          SELECT 'obx_' || a.id || '_' || ${rubricId}::text, 'eval:' || a.id || ':' || ${rubricId}::text,
+            'evaluate_application', jsonb_build_object('applicationId', a.id, 'documentId', d.id)
+          FROM applications a JOIN documents d ON d.application_id = a.id
+          WHERE a.requisition_id = ${req.id} AND a.intake_type = 'application'
+            AND a.stage IN ('new', 'shortlisted', 'interview') AND NOT a.ai_opt_out
+            AND a.deleted_at IS NULL AND a.current_evaluation_id IS NULL AND a.override_score IS NULL
+            AND d.deleted_at IS NULL AND d.scan_status = 'clean'
+            AND EXISTS (SELECT 1 FROM evaluations e WHERE e.application_id = a.id AND e.status = 'blocked')
+          ON CONFLICT DO NOTHING
+        `);
+      }
     }
 
     await tx.insert(auditLog).values({
@@ -631,6 +761,7 @@ export interface PublicPostingSummary {
 }
 
 export async function listPublicPostings(filters: {
+  includePaused?: boolean;
   intakeType?: "application" | "interest";
   q?: string;
   department?: string;
@@ -651,14 +782,15 @@ export async function listPublicPostings(filters: {
     })
     .from(postings)
     .innerJoin(postingVersions, eq(postings.currentVersionId, postingVersions.id))
-    .where(inArray(postings.state, ["open", "scheduled"]))
+    .where(inArray(postings.state, filters.includePaused ? ["open", "scheduled", "paused"] : ["open", "scheduled"]))
     .orderBy(desc(postings.publishedAt), desc(postings.createdAt));
 
-  // Filter strictly to live open postings of application or interest type (never vendor_brief)
+  // Only the public board includes paused roles. Feeds, counts and sitemaps stay open-only.
   const openItems = rows
     .filter(({ posting }) => {
       if (posting.intakeType !== "application" && posting.intakeType !== "interest") return false;
-      return computeEffectivePublicStatus(posting, now) === "open";
+      const status = computeEffectivePublicStatus(posting, now);
+      return status === "open" || (filters.includePaused && status === "paused");
     })
     .map(({ posting, version }): PublicPostingSummary => {
       const c = version.publicContent;
@@ -666,7 +798,7 @@ export async function listPublicPostings(filters: {
         id: posting.id,
         slug: posting.slug,
         intakeType: posting.intakeType as "application" | "interest",
-        status: "open",
+        status: posting.state === "paused" ? "paused" : "open",
         title: c.title,
         department: c.department,
         productLine: c.productLine,
@@ -682,8 +814,8 @@ export async function listPublicPostings(filters: {
       };
     });
 
-  const openApplicationCount = openItems.filter((i) => i.intakeType === "application").length;
-  const openInterestCount = openItems.filter((i) => i.intakeType === "interest").length;
+  const openApplicationCount = openItems.filter((i) => i.status === "open" && i.intakeType === "application").length;
+  const openInterestCount = openItems.filter((i) => i.status === "open" && i.intakeType === "interest").length;
 
   const targetType = filters.intakeType ?? "application";
   const byType = openItems.filter((i) => i.intakeType === targetType);
@@ -785,6 +917,82 @@ export async function getPublicPostingBySlug(slug: string, now = new Date()) {
     closesAt: row.posting.closesAt?.toISOString() ?? null,
     publishedAt: row.posting.publishedAt?.toISOString() ?? null,
     content: row.version.publicContent,
+    questions: qRows,
+  };
+}
+
+/**
+ * Authenticated Staff Preview loader — allows QFL staff within scope to preview ANY posting
+ * (draft, awaiting_approval, scheduled, paused, open, closed, or staged revision) using the
+ * exact public page layout before publishing. Returns null if unauthorized or out of scope.
+ */
+export async function getPostingForStaffPreview(
+  slug: string,
+  session: StaffSession,
+  revisionId?: string | null,
+  now = new Date()
+) {
+  const db = await getDb();
+  const pRows = await db.select().from(postings).where(eq(postings.slug, slug)).limit(1);
+  const posting = pRows[0];
+  if (!posting || posting.intakeType === "vendor_brief") return null;
+
+  const scope = await getScopedRequisitionIds(session);
+  const caps = getAdminCapabilities(session);
+  const allowed = posting.requisitionId
+    ? scope === null || scope.includes(posting.requisitionId)
+    : caps.canViewPosInterest;
+  if (!allowed) return null;
+
+  const verRows = revisionId
+    ? await db
+        .select()
+        .from(postingVersions)
+        .where(and(eq(postingVersions.postingId, posting.id), eq(postingVersions.id, revisionId)))
+        .limit(1)
+    : await db
+        .select()
+        .from(postingVersions)
+        .where(eq(postingVersions.postingId, posting.id))
+        .orderBy(desc(postingVersions.versionNumber))
+        .limit(1);
+
+  const ver = verRows[0];
+  if (!ver) return null;
+
+  const qRows = await db
+    .select({
+      id: questions.id,
+      position: questions.position,
+      type: questions.type,
+      prompt: questions.prompt,
+      helpText: questions.helpText,
+      options: questions.options,
+      required: questions.required,
+      maxLength: questions.maxLength,
+      minVal: questions.minVal,
+      maxVal: questions.maxVal,
+    })
+    .from(questions)
+    .where(eq(questions.postingVersionId, ver.id))
+    .orderBy(questions.position);
+
+  const effectiveStatus = computeEffectivePublicStatus(posting, now);
+
+  return {
+    id: posting.id,
+    slug: posting.slug,
+    postingVersionId: ver.id,
+    versionNumber: ver.versionNumber,
+    intakeType: posting.intakeType as "application" | "interest",
+    status: effectiveStatus === "unavailable" ? ("open" as const) : effectiveStatus,
+    rawState: posting.state,
+    isPreview: true as const,
+    isStagedRevision: Boolean(posting.currentVersionId && ver.id !== posting.currentVersionId),
+    opensAt: posting.opensAt?.toISOString() ?? null,
+    closesAt: posting.closesAt?.toISOString() ?? null,
+    publishedAt: posting.publishedAt?.toISOString() ?? null,
+    content: ver.publicContent,
     questions: qRows,
   };
 }

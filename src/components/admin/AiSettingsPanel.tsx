@@ -1,5 +1,7 @@
 "use client";
 
+import { staffFetch } from "@/lib/passkey-client";
+
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { BrainCircuit, ShieldCheck, Gauge } from "lucide-react";
@@ -84,7 +86,7 @@ export function AiSettingsPanel({
     setBusy(true);
     setStatus(null);
     try {
-      const res = await fetch("/api/v1/admin/intelligence/models", {
+      const res = await staffFetch("/api/v1/pro-admin/intelligence/models", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -112,7 +114,7 @@ export function AiSettingsPanel({
     setBusy(true);
     setStatus(null);
     try {
-      const res = await fetch("/api/v1/admin/ops", {
+      const res = await staffFetch("/api/v1/pro-admin/ops", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "update_setting", key, value }),
@@ -134,7 +136,7 @@ export function AiSettingsPanel({
     setBusy(true);
     setStatus(null);
     try {
-      const res = await fetch("/api/v1/admin/intelligence/usage", {
+      const res = await fetch("/api/v1/pro-admin/intelligence/usage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -313,11 +315,11 @@ export function AiSettingsPanel({
               />
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || !Number.isInteger(Number(retentionDays)) || Number(retentionDays) < 7 || Number(retentionDays) > 730}
                 onClick={() =>
                   void saveSetting(
                     "ai_conversation_retention_days",
-                    Math.max(7, Math.round(Number(retentionDays) || 180)),
+                    Number(retentionDays),
                     "AI conversation retention policy updated."
                   )
                 }
@@ -331,7 +333,7 @@ export function AiSettingsPanel({
           <div className="rounded-lg border border-slate-200 p-4 space-y-2">
             <p className="text-sm font-semibold text-slate-900">Scheduled Insights Cadence</p>
             <p className="text-xs text-slate-600">
-              Controls automated platform-wide insight generation cadence (in addition to on-demand runs).
+              Daily summaries run at 7 am Lagos time. Weekly summaries run on Mondays. You can also generate a summary at any time.
             </p>
             <select
               value={insightsSchedule}

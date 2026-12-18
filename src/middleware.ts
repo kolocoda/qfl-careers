@@ -1,10 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextFetchEvent, NextRequest, NextResponse } from "next/server";
 import { inspectHttpRequestSurface } from "@/lib/security/inspector";
 
 function buildSecurityHeaders(isHttps: boolean): Record<string, string> {
   const cspDirectives = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    // Next's development bundle evaluates modules during hot reload.
+    process.env.NODE_ENV === "development"
+      ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+      : "script-src 'self' 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
@@ -24,7 +27,7 @@ function buildSecurityHeaders(isHttps: boolean): Record<string, string> {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "strict-origin-when-cross-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
   };
@@ -48,20 +51,31 @@ function getAllowedCorsOrigins(req: NextRequest): Set<string> {
 }
 
 function resolveEdgeClientIp(req: NextRequest): string {
-  const trustProxy =
-    process.env.TRUST_PROXY === "true" ||
-    process.env.VERCEL === "1" ||
-    Boolean(process.env.TRUSTED_PROXY_IPS?.trim());
-  if (trustProxy) {
+  const isVercel = process.env.VERCEL === "1";
+  if (process.env.TRUST_CLOUDFLARE === "true") {
     const cf = req.headers.get("cf-connecting-ip")?.trim();
     if (cf) return cf;
+  }
+  if (isVercel) {
+    const vf = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+    if (vf) return vf;
+    const real = req.headers.get("x-real-ip")?.trim();
+    if (real) return real;
+  }
+  const trustProxy =
+    process.env.TRUST_PROXY === "true" ||
+    Boolean(process.env.TRUSTED_PROXY_IPS?.trim());
+  if (trustProxy) {
     const xff = req.headers.get("x-forwarded-for");
-    if (xff) return xff.split(",")[0].trim();
+    if (xff) {
+      const hops = xff.split(",").map((s) => s.trim()).filter(Boolean);
+      if (hops.length > 0) return hops[hops.length - 1];
+    }
   }
   return req.headers.get("x-real-ip")?.trim() || "127.0.0.1";
 }
 
-export function middleware(req: NextRequest) {
+export function middleware(req: NextRequest, event?: NextFetchEvent) {
   const { pathname, search } = req.nextUrl;
   const isHttps =
     req.nextUrl.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
@@ -106,29 +120,38 @@ export function middleware(req: NextRequest) {
 
     if (hit) {
       // Asynchronously report Edge detection into AEGIS security_events without blocking response
+      const isProdOrPreview =
+        process.env.VERCEL === "1" ||
+        process.env.APP_ENV === "production" ||
+        process.env.APP_ENV === "preview" ||
+        process.env.NODE_ENV === "production";
       const ingestSecret =
-        process.env.INTERNAL_WORKER_SECRET?.trim() || "qfl-local-worker-secret-change-in-prod";
+        process.env.INTERNAL_WORKER_SECRET?.trim() ||
+        (isProdOrPreview ? "" : "qfl-local-worker-secret-change-in-prod");
       const ingestUrl = new URL("/api/v1/internal/security-ingest", req.url);
       const clientIp = resolveEdgeClientIp(req);
 
-      void fetch(ingestUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${ingestSecret}`,
-        },
-        body: JSON.stringify({
-          type: hit.eventType,
-          severity: hit.severity,
-          ip: clientIp,
-          method: req.method,
-          path: pathname,
-          userAgent: req.headers.get("user-agent"),
-          matchedRule: hit.ruleId,
-          payloadExcerpt: hit.excerpt,
-          immediateBlock: hit.eventType === "honeypot_triggered",
-        }),
-      }).catch(() => {});
+      if (ingestSecret) {
+        const ingestPromise = fetch(ingestUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${ingestSecret}`,
+          },
+          body: JSON.stringify({
+            type: hit.eventType,
+            severity: hit.severity,
+            ip: clientIp,
+            method: req.method,
+            path: pathname,
+            userAgent: req.headers.get("user-agent"),
+            matchedRule: hit.ruleId,
+            payloadExcerpt: hit.excerpt,
+            immediateBlock: hit.eventType === "honeypot_triggered",
+          }),
+        }).catch(() => {});
+        event?.waitUntil(ingestPromise);
+      }
 
       return NextResponse.json(
         { error: { code: "REQUEST_BLOCKED", message: "Request rejected by security policy." } },
@@ -143,6 +166,9 @@ export function middleware(req: NextRequest) {
   }
 
   if (pathname.startsWith("/api/")) {
+    if (pathname.startsWith("/api/v1/pro-admin/") || pathname.startsWith("/api/search")) {
+      res.headers.set("Cache-Control", "private, no-store, max-age=0");
+    }
     const origin = req.headers.get("origin");
     if (origin && getAllowedCorsOrigins(req).has(origin.replace(/\/+$/, ""))) {
       res.headers.set("Access-Control-Allow-Origin", origin);

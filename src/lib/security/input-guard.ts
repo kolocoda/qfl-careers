@@ -141,7 +141,7 @@ export async function parseStrictJson<T extends z.ZodTypeAny>(
     throw new InputSecurityError(400, "FORBIDDEN_KEY", "Invalid request payload.", {
       eventType: "other",
       matchedRule: "prototype_pollution_raw_key",
-      payloadExcerpt: rawText.slice(0, 180),
+      payloadExcerpt: "Forbidden object key",
     });
   }
 

@@ -1,8 +1,13 @@
+import { flushSecurityEvents } from "@/services/security-events-service";
 import { describe, it, expect, beforeEach } from "vitest";
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb, resetTestDatabase } from "@/db/client";
 import {
   answers,
+  applicants,
+  aiConversations,
+  aiModels,
+  stageEvents,
   applications,
   auditLog,
   documents,
@@ -55,9 +60,10 @@ import {
   createPublicPrivacyRequest,
   executeAuthorisedPrivacyDeletion,
   verifyPrivacyRequestByToken,
+  processRetentionBatch,
 } from "@/services/privacy-service";
 import { processOutboxBatch, replayOutboxJob } from "@/services/worker-service";
-import { computeRubricScore, determineFitTier } from "@/lib/ai/evaluator";
+import { computeRubricScore, determineFitTier, runAiEvaluation } from "@/lib/ai/evaluator";
 import { handleEmailWebhook } from "@/lib/email";
 import { hashPassword, newId, signHmacSha256 } from "@/lib/crypto";
 import { buildMinimalPdfBuffer } from "@/lib/pdf-factory";
@@ -197,6 +203,7 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     process.env.APP_ENV = "local";
     process.env.SIMULATE_EMAIL_OUTAGE = "false";
     process.env.SIMULATE_AI_OUTAGE = "false";
+    await flushSecurityEvents();
     await resetTestDatabase();
   });
 
@@ -684,6 +691,94 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     expect((await listPublicPostings({})).items).toHaveLength(0);
   });
 
+  it("does not credit a skill found only in the employer's question", async () => {
+    const result = await runAiEvaluation({
+      redactedCvText: "Maintained industrial machinery for a manufacturer.",
+      extractionQuality: "high", shortNote: "I worked on the production line.",
+      answers: [{ questionId: "q", prompt: "Describe your Kubernetes experience.", answerText: "None." }],
+      mustHaves: [{ key: "k", keywords: ["kubernetes"], label: "Kubernetes", description: "Deployment" }],
+      criteria: [], strongFitThreshold: 80, potentialFitThreshold: 60, estimatedYearsExperience: null,
+    });
+    expect(result.mustHaveResults[0].status).toBe("unclear");
+    expect(result.computedScore).toBeNull();
+  });
+
+  it("previews retention, expires closed decisions and chats, and preserves live and reopened files", async () => {
+    const { admin } = await seedStaff();
+    await importCatalogueProfiles({ actorId: admin.userId, actorRole: admin.role });
+    const job = await publishRole("QFL-010", admin);
+    const interest = await publishRole("QFL-058", admin);
+    const db = await getDb();
+    const old = new Date("2020-01-01T00:00:00Z");
+    const [model] = await db.select().from(aiModels).limit(1);
+    await db.insert(aiConversations).values([
+      { id: "expired", userId: admin.userId, modelId: model.id, updatedAt: old },
+      { id: "recent", userId: admin.userId, modelId: model.id },
+    ]);
+    for (const id of ["final", "reopened", "recent", "interest"]) {
+      const role = id === "interest" ? interest : job;
+      const contact = { fullName: "Fixture", phone: "08000000000", city: "Enugu", country: "Nigeria", email: `${id}@example.com` };
+      await db.insert(applicants).values({ id, normalisedEmail: contact.email, displayName: contact.fullName,
+        phone: contact.phone, city: contact.city, country: contact.country });
+      await db.insert(applications).values({
+        id, applicantId: id, intakeType: id === "interest" ? "interest" : "application", cycle: "2020",
+        postingId: role.postingId, postingVersionId: role.postingVersionId, requisitionId: role.requisitionId,
+        stage: id === "final" || id === "recent" ? "rejected" : "new",
+        receiptRef: id, shortNote: "Candidate note", contactSnapshot: contact,
+        availability: { startDate: "Now", canWorkOnSiteEnugu: "yes" },
+        noticeVersion: "1", noticeAcceptedAt: old, createdAt: old,
+      });
+      if (id !== "interest") await db.insert(stageEvents).values({
+        id, applicationId: id, actorId: admin.userId, fromStage: "new", toStage: "rejected",
+        createdAt: id === "recent" ? new Date() : old,
+      });
+    }
+    expect(await processRetentionBatch()).toEqual({ applied: false, applications: 1, conversations: 1 });
+    expect((await db.select().from(applications).where(isNull(applications.deletedAt))).length).toBe(4);
+    await db.update(postings).set({ state: "closed", closesAt: old }).where(eq(postings.id, interest.postingId));
+    expect(await processRetentionBatch(true)).toEqual({ applied: true, applications: 2, conversations: 1 });
+    expect((await db.select().from(aiConversations)).map(c => c.id)).toEqual(["recent"]);
+    expect((await db.select().from(applications).where(isNull(applications.deletedAt))).map(a => a.id).sort()).toEqual(["recent", "reopened"]);
+    expect((await processRetentionBatch(true)).applications).toBe(0);
+  });
+
+  it("ranks within a role, keeps manual reviews visible and exports every matching page", async () => {
+    const { admin } = await seedStaff();
+    await importCatalogueProfiles({ actorId: admin.userId, actorRole: admin.role });
+    const role = await publishRole("QFL-010", admin, { slug: "finder" });
+    const db = await getDb();
+    const candidates = Array.from({ length: 103 }, (_, i) => ({
+      id: `person-${i}`, normalisedEmail: `candidate${i}@example.com`, displayName: `Candidate ${i}`,
+      phone: "08000000000", city: "Enugu", country: "Nigeria",
+    }));
+    await db.insert(applicants).values(candidates);
+    await db.insert(applications).values(candidates.map((c, i) => ({
+      id: `application-${i}`, applicantId: c.id, intakeType: "application", cycle: "2026-Q4",
+      postingId: role.postingId, postingVersionId: role.postingVersionId, requisitionId: role.requisitionId,
+      receiptRef: `FIND-${i}`, shortNote: "Machine maintenance and quality assurance",
+      contactSnapshot: { fullName: c.displayName, email: c.normalisedEmail, city: c.city, country: c.country, phone: c.phone },
+      availability: { startDate: "Now", canWorkOnSiteEnugu: "yes" as const },
+      noticeVersion: "1", noticeAcceptedAt: new Date(), createdAt: new Date(2026, 1, 1, 1, i),
+      futureContactConsent: i < 2, stage: i === 0 ? "withdrawn" : "new",
+      aiOptOut: i === 102, effectiveScore: i === 102 ? null : Math.min(i, 100),
+      effectiveTier: i === 102 ? "manual_only" : i >= 80 ? "strong_fit" : "potential_fit",
+    })));
+    const filters = { requisitionId: role.requisitionId!, limit: 50 };
+    const first = await listApplicationsForStaff(admin, filters);
+    const second = await listApplicationsForStaff(admin, { ...filters, offset: 50 });
+    const last = await listApplicationsForStaff(admin, { ...filters, offset: 100 });
+    const future = await listApplicationsForStaff(admin, { ...filters, futureContact: "yes" });
+    expect(future.items.map(item => item.receiptRef)).toEqual(["FIND-1"]);
+    expect(first.items[0].receiptRef).toBe("FIND-100");
+    expect(first.items[1].receiptRef).toBe("FIND-101");
+    expect(new Set([...first.items, ...second.items, ...last.items].map(row => row.id)).size).toBe(103);
+    expect(last.items.at(-1)?.aiOptOut).toBe(true);
+    expect((await listApplicationsForStaff(admin, { ...filters, minScore: 80 })).total).toBe(22);
+    expect((await listApplicationsForStaff(admin, { ...filters, needsAttention: "manual" })).total).toBe(1);
+    expect((await listApplicationsForStaff(admin, { sort: "score_desc" })).items[0].receiptRef).toBe("FIND-102");
+    expect((await exportApplicationsCsv(admin, filters)).split("\r\n")).toHaveLength(104);
+  });
+
   it("A10: RBAC denies unassigned staff, restricts CV/export, and escapes CSV formula cells", async () => {
     const { admin, reviewerNoCv } = await seedStaff();
     await importCatalogueProfiles({ actorId: admin.userId, actorRole: admin.role });
@@ -694,7 +789,7 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     const doc = await uploadAttemptDocument({
       attemptId: att.attemptId,
       attemptToken: att.attemptToken,
-      buffer: buildSimplePdf("Candidate CV text for RBAC test"),
+      buffer: buildSimplePdf("Candidate CV text for RBAC test with Kubernetes"),
       filename: "cv.pdf",
       declaredMime: "application/pdf",
     });
@@ -722,6 +817,18 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     const db = await getDb();
     const [app] = await db.select().from(applications);
 
+    // If the first evaluation ran before approval, approval must pick it up without staff re-entry.
+    await db.update(requisitions).set({ activeRubricVersionId: null }).where(eq(requisitions.id, role.requisitionId!));
+    await processOutboxBatch(20);
+    const [blocked] = await db.select().from(evaluations).where(eq(evaluations.applicationId, app.id));
+    expect(blocked.status).toBe("blocked");
+    const [rubric] = await db.select().from(rubricVersions).where(eq(rubricVersions.requisitionId, role.requisitionId!));
+    await saveAndApproveRubric({ requisitionId: role.requisitionId!, mustHaves: rubric.mustHaves,
+      criteria: rubric.criteria, actor: admin, approve: true });
+    expect((await processOutboxBatch(20)).failed).toBe(0);
+    const [screened] = await db.select().from(applications).where(eq(applications.id, app.id));
+    expect(screened.currentEvaluationId).toBeTruthy();
+
     // Unassigned reviewer sees 0 items and gets 403 on detail & export
     const scopedList = await listApplicationsForStaff(reviewerNoCv, {});
     expect(scopedList.items).toHaveLength(0);
@@ -739,6 +846,15 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     const assignedDetail = await getApplicationDetailForStaff(app.id, reviewerNoCv);
     expect(assignedDetail.document?.canDownload).toBe(false);
     expect(assignedDetail.document?.extractedText).toBeNull();
+
+    // Match terms across CV, screening answer and city only within allowed scope.
+    const search = { q: "Kubernetes Enugu Enterprise", requisitionId: role.requisitionId! };
+    expect((await listApplicationsForStaff(admin, search)).items.map(item => item.id)).toEqual([app.id]);
+    expect((await listApplicationsForStaff(reviewerNoCv, search)).total).toBe(0);
+    expect((await listApplicationsForStaff(reviewerNoCv, { q: "enterprise" })).total).toBe(1);
+    expect((await listApplicationsForStaff(admin, { q: "no-such-%" })).total).toBe(0);
+    expect(await exportApplicationsCsv(admin, { q: "NoSuchSkill" })).not.toContain(app.receiptRef);
+    expect(await exportApplicationsCsv(admin, search)).toContain(app.receiptRef);
 
     // Scoped reviewer MUST also be denied access to unlinked POS interest records (requisitionId === null)
     const pos = await publishRole("QFL-058", admin, { slug: "pos-rbac-a10" });
@@ -1255,13 +1371,20 @@ describe("QFL Careers Phase 1 Acceptance Suite (A01–A18)", () => {
     });
     expect(pr.status).toBe("verification_sent");
 
+    const request = { privacyRequestId: pr.requestId, actor: admin };
+    await expect(executeAuthorisedPrivacyDeletion(request)).rejects.toMatchObject({ status: 409 });
+    const [mail] = await db.select().from(emailMessages).where(eq(emailMessages.deliveryKey, `priv_verify:${pr.requestId}`));
+    const token = mail.textBody.match(/verify=([a-zA-Z0-9_-]+)/)![1];
+    expect((await verifyPrivacyRequestByToken(token)).verified).toBe(true);
+    expect((await verifyPrivacyRequestByToken(token)).verified).toBe(false);
     // Execute authorised deletion BEFORE outbox drains!
     const delRes = await executeAuthorisedPrivacyDeletion({
-      applicationId: app.id,
+      privacyRequestId: pr.requestId,
       reason: "NDPA 2023 candidate erasure",
       actor: admin,
     });
-    expect(delRes.deletedApplicationIds).toHaveLength(1);
+    expect(delRes.deletedApplicationIds).toEqual([app.id]);
+    await expect(executeAuthorisedPrivacyDeletion(request)).rejects.toMatchObject({ status: 409 });
 
     // Drain outbox -> purge_storage_object deletes file; cancelled jobs do NOT re-populate PII
     await processOutboxBatch(30);

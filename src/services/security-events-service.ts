@@ -16,6 +16,7 @@ import {
   type SecuritySeverity,
 } from "@/db/schema";
 import { newId, sha256 } from "@/lib/crypto";
+import { renderEmailTemplate } from "@/lib/email-templates";
 import { sanitizeExcerpt } from "@/lib/security/inspector";
 import { logSecurityError, logSecurityWarn } from "@/lib/security/logger";
 import { isSafePublicHttpsUrl } from "@/lib/security/url-safety";
@@ -63,6 +64,7 @@ const DEFAULT_SEVERITY_BY_TYPE: Record<SecurityEventType, SecuritySeverity> = {
   honeypot_triggered: "high",
   invalid_token: "low",
   scanner_detected: "high",
+  notification_failure: "high",
   other: "low",
 };
 
@@ -394,8 +396,6 @@ async function dispatchSecurityAlertIfNeeded(event: {
       for (const admin of admins) {
         const mailId = newId("mail");
         const key = `aegis_alert:${event.id}:${admin.email}`;
-        const subject = `[AEGIS ${event.severity.toUpperCase()}] Security Alert: ${event.type}`;
-        const textBody = `AEGIS Security Command Centre detected a ${event.severity.toUpperCase()} event.\n\nType: ${event.type}\nSource IP: ${event.ip}\nPath: ${event.path || "N/A"}\nRule: ${event.matchedRule || "N/A"}\nEvent ID: ${event.id}\n\nInspect and respond in the AEGIS Security dashboard (/admin/aegis).`;
         await db
           .insert(emailMessages)
           .values({
@@ -403,12 +403,10 @@ async function dispatchSecurityAlertIfNeeded(event: {
             deliveryKey: key,
             recipientEmail: admin.email,
             recipientName: admin.name,
-            templateName: "aegis_security_alert",
-            templateVersion: "1.0",
-            subject,
-            htmlBody: `<p>${textBody.replace(/\n/g, "<br/>")}</p>`,
-            textBody,
-            variables: { eventId: event.id, type: event.type, severity: event.severity },
+            ...renderEmailTemplate("aegis_security_alert", {
+              eventId: event.id, type: event.type, severity: event.severity,
+              ip: event.ip, path: event.path || "N/A", rule: event.matchedRule || "N/A",
+            }),
             status: "queued",
           })
           .onConflictDoNothing();
@@ -560,14 +558,66 @@ export async function persistSecurityEvent(input: EmitSecurityEventInput): Promi
       });
     }
 
-    void dispatchSecurityAlertIfNeeded({
-      id: saved.id,
-      type,
-      severity: saved.severity,
-      ip,
-      path,
-      matchedRule,
-    });
+    // Correlate high/critical threats into AEGIS Security Incidents and trigger T1/T2/T3/T4 alerts + Policy Auto-Responder
+    if (saved.severity === "critical" || saved.severity === "high") {
+      try {
+        const [{ correlateSecurityEventToIncident }, { handleIncidentAlertAndAutoResponse }] =
+          await Promise.all([
+            import("./aegis-incidents-service"),
+            import("./aegis-responder-service"),
+          ]);
+        const correlated = await correlateSecurityEventToIncident({
+          eventId: saved.id,
+          type,
+          severity: saved.severity,
+          ip,
+          userId: input.userId ?? null,
+          sessionId: input.sessionId ?? null,
+          method,
+          path,
+          matchedRule,
+          payloadExcerpt,
+          sourceCountry: input.geo?.country ?? null,
+          status: input.status ?? "active",
+        });
+
+        await handleIncidentAlertAndAutoResponse({
+          incident: correlated.incident,
+          isNew: correlated.isNew,
+          escalatedToCritical: correlated.escalatedToCritical,
+          outcomeEscalated: correlated.outcomeEscalated,
+          eventId: saved.id,
+          userId: input.userId ?? null,
+          sessionId: input.sessionId ?? null,
+        });
+      } catch (incErr) {
+        logSecurityError("aegis_incident_pipeline_failed", incErr, { eventId: saved.id, type });
+      }
+    }
+
+    // Trigger AEGIS Autonomous AI Defense log (gpt-6-luna) asynchronously for medium/high/critical threats
+    if (
+      process.env.NODE_ENV !== "test" &&
+      (!saved.aggregated || saved.count === 3) &&
+      (saved.severity === "critical" || saved.severity === "high" || saved.severity === "medium")
+    ) {
+      void import("./aegis-ai-defense-service")
+        .then((mod) =>
+          mod.analyzeAndRespondToThreatWithAi({
+            eventId: saved.id,
+            ip,
+            type,
+            severity: saved.severity,
+            method,
+            path,
+            matchedRule,
+            payloadExcerpt,
+            userAgent,
+            count: saved.count,
+          })
+        )
+        .catch(() => {});
+    }
 
     return { id: saved.id };
   } catch (err) {

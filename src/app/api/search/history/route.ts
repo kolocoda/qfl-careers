@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { requireStaffRequest } from "@/lib/auth";
 import { handleApiError, jsonOk } from "@/lib/http";
+import { parseStrictJson } from "@/lib/security/input-guard";
 import {
   deleteRecentSearch,
   listRecentSearches,
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
     const items = await listRecentSearches(session.userId);
     return jsonOk({ items });
   } catch (err) {
-    return handleApiError(err);
+    return handleApiError(err, req);
   }
 }
 
@@ -29,12 +30,12 @@ const postSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const { session } = await requireStaffRequest(req, {}, "search:history:save");
-    const parsed = postSchema.parse(await req.json());
+    const parsed = await parseStrictJson(req, postSchema);
     await saveRecentSearch(session.userId, parsed.query, parsed.filters || {});
     const items = await listRecentSearches(session.userId);
     return jsonOk({ items }, 201);
   } catch (err) {
-    return handleApiError(err);
+    return handleApiError(err, req);
   }
 }
 
@@ -46,6 +47,6 @@ export async function DELETE(req: NextRequest) {
     const items = await listRecentSearches(session.userId);
     return jsonOk({ items });
   } catch (err) {
-    return handleApiError(err);
+    return handleApiError(err, req);
   }
 }

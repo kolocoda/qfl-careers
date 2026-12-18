@@ -1,7 +1,8 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { getDb, txQuery, withTransaction } from "@/db/client";
 import {
   answers,
+  applicantReapplyBlocks,
   applications,
   auditLog,
   documents,
@@ -21,12 +22,13 @@ import {
   verificationFindings,
   type RefereeResponsePayload,
 } from "@/db/schema";
-import { newId, randomToken, sha256 } from "@/lib/crypto";
+import { maskSecretTokensInText, newId, normaliseEmail, randomToken, sha256 } from "@/lib/crypto";
 import { AuthError, getScopedRequisitionIds, verifyPermission, type StaffSession } from "@/lib/auth";
 import { renderEmailTemplate, type EmailTemplateName } from "@/lib/email";
 import { escapeCsvCell } from "@/lib/documents";
 import { getAppOrigin, formatWatDateTime } from "@/lib/env";
 import { DomainError } from "./jobs-service";
+import { getUserCvAllowedReqIds } from "./search-service";
 import { scheduleLocalWorkerDrain } from "./worker-service";
 
 export const VALID_STAGES = [
@@ -36,6 +38,8 @@ export const VALID_STAGES = [
   "offer",
   "hired",
   "rejected",
+  "removed",
+  "disqualified",
   "declined",
   "withdrawn",
 ] as const;
@@ -48,119 +52,96 @@ const INTEREST_BLOCKED_STAGES: ApplicationStage[] = ["offer", "hired"];
  */
 export async function listApplicationsForStaff(
   session: StaffSession,
-  filters: {
-    intakeType?: "application" | "interest";
-    requisitionId?: string;
-    postingId?: string;
-    stage?: string;
-    tier?: string;
-    q?: string;
-    minScore?: number;
-    maxScore?: number;
-    reviewerId?: string;
-    needsAttention?: "pending" | "failed" | "manual" | "unscored" | "all";
-    sort?: "newest" | "score_desc";
-    limit?: number;
-    offset?: number;
-  }
+  filters: ApplicationFilters
 ) {
+  return queryInbox(session, filters, false);
+}
+
+export interface ApplicationFilters {
+  intakeType?: "application" | "interest";
+  requisitionId?: string;
+  postingId?: string;
+  stage?: string;
+  tier?: string;
+  q?: string;
+  minScore?: number;
+  maxScore?: number;
+  reviewerId?: string;
+  futureContact?: "yes";
+  needsAttention?: "pending" | "failed" | "manual" | "unscored" | "all";
+  sort?: "newest" | "score_desc";
+  limit?: number;
+  offset?: number;
+}
+
+async function queryInbox(session: StaffSession, filters: ApplicationFilters, exporting: boolean) {
   const db = await getDb();
-  const scopedReqIds = await getScopedRequisitionIds(session);
-
-  // If staff has no global access and no assigned requisitions, return empty set immediately
-  if (scopedReqIds !== null && scopedReqIds.length === 0) {
-    return {
-      items: [],
-      total: 0,
-      queueCounts: { pending: 0, failed: 0, manual: 0, unscored: 0 },
-    };
-  }
-
-  const intakeType = filters.intakeType ?? "application";
-
-  const rows = await db
-    .select({
-      app: applications,
-      posting: postings,
-      version: postingVersions,
-      req: requisitions,
-      reviewer: users,
-    })
-    .from(applications)
-    .innerJoin(postings, eq(applications.postingId, postings.id))
-    .innerJoin(postingVersions, eq(applications.postingVersionId, postingVersions.id))
-    .leftJoin(requisitions, eq(applications.requisitionId, requisitions.id))
-    .leftJoin(users, eq(applications.assignedReviewerId, users.id))
-    .where(and(eq(applications.intakeType, intakeType), isNull(applications.deletedAt)))
-    .orderBy(desc(applications.createdAt));
-
-  // Enforce per-requisition RBAC scope
-  let scoped = rows.filter((r) => {
-    if (scopedReqIds === null) return true;
-    if (r.app.requisitionId && scopedReqIds.includes(r.app.requisitionId)) return true;
-    return false;
-  });
-
-  if (filters.requisitionId) {
-    scoped = scoped.filter((r) => r.app.requisitionId === filters.requisitionId);
-  }
-  if (filters.postingId) {
-    scoped = scoped.filter((r) => r.app.postingId === filters.postingId);
-  }
-
-  // Queue counts (always visible in inbox — PRD 7.4)
-  const queueCounts = {
-    pending: scoped.filter((r) => r.app.stage === "new" && !r.app.firstReviewedAt).length,
-    failed: scoped.filter((r) => r.app.flags.includes("cv_scan_restricted")).length,
-    manual: scoped.filter((r) => r.app.aiOptOut || r.app.effectiveTier === "manual_only" || r.app.effectiveTier === "needs_review").length,
-    unscored: scoped.filter((r) => r.app.effectiveScore === null).length,
+  const scope = await getScopedRequisitionIds(session);
+  const a = applications;
+  const terms = filters.q?.trim().split(/\s+/).filter(Boolean) ?? [];
+  const cvScope = terms.length ? await getUserCvAllowedReqIds(session) : [];
+  const cvAccess = cvScope === null ? sql`true` : inArray(a.requisitionId, cvScope);
+  // Match literal terms across the candidate's fields, answers and permitted CVs.
+  // Keep CV text in the database and never pull other staff members' credentials.
+  const keywords = terms.map(term => sql`(
+    strpos(lower(concat_ws(' ', ${a.contactSnapshot}->>'fullName', ${a.contactSnapshot}->>'email',
+      ${a.contactSnapshot}->>'city', ${a.contactSnapshot}->>'country', ${a.receiptRef},
+      ${postingVersions.publicContent}->>'title', ${a.shortNote}, ${a.coverLetter}, ${a.tags}::text)), lower(${term})) > 0
+    or exists (select 1 from ${answers} where ${answers.applicationId} = ${a.id}
+      and strpos(lower(${answers.answerValue}::text), lower(${term})) > 0)
+    or (${cvAccess} and exists (select 1 from ${documents} where ${documents.applicationId} = ${a.id}
+      and ${documents.deletedAt} is null and ${documents.scanStatus} = 'clean'
+      and strpos(lower(${documents.extractedText}), lower(${term})) > 0))
+  )`);
+  const where = and(
+    eq(a.intakeType, filters.intakeType ?? "application"), isNull(a.deletedAt),
+    scope === null ? undefined : inArray(a.requisitionId, scope),
+    filters.requisitionId ? eq(a.requisitionId, filters.requisitionId) : undefined,
+    filters.postingId ? eq(a.postingId, filters.postingId) : undefined,
+    filters.stage ? eq(a.stage, filters.stage) : undefined,
+    filters.futureContact === "yes" ? and(eq(a.futureContactConsent, true), sql`${a.stage} <> 'withdrawn'`) : undefined,
+    filters.tier ? eq(a.effectiveTier, filters.tier) : undefined,
+    filters.reviewerId ? eq(a.assignedReviewerId, filters.reviewerId) : undefined,
+    filters.minScore !== undefined ? gte(a.effectiveScore, filters.minScore) : undefined,
+    filters.maxScore !== undefined ? lte(a.effectiveScore, filters.maxScore) : undefined,
+    ...keywords
+  );
+  const queues = {
+    pending: sql`${a.stage} = 'new' and ${a.firstReviewedAt} is null`,
+    failed: sql`${a.flags} @> '["cv_scan_restricted"]'::jsonb`,
+    manual: sql`(${a.aiOptOut} or ${a.effectiveTier} in ('manual_only','needs_review'))`,
+    unscored: isNull(a.effectiveScore),
   };
+  const queue = filters.needsAttention ?? "all";
+  const versionJoin = eq(a.postingVersionId, postingVersions.id);
+  const [queueCounts] = await db.select({
+    all: sql<number>`count(*)::int`,
+    pending: sql<number>`count(*) filter (where ${queues.pending})::int`,
+    failed: sql<number>`count(*) filter (where ${queues.failed})::int`,
+    manual: sql<number>`count(*) filter (where ${queues.manual})::int`,
+    unscored: sql<number>`count(*) filter (where ${queues.unscored})::int`,
+  }).from(a).innerJoin(postingVersions, versionJoin).where(where);
 
-  if (filters.stage) scoped = scoped.filter((r) => r.app.stage === filters.stage);
-  if (filters.tier) scoped = scoped.filter((r) => r.app.effectiveTier === filters.tier);
-  if (filters.reviewerId) scoped = scoped.filter((r) => r.app.assignedReviewerId === filters.reviewerId);
-  if (filters.minScore !== undefined) {
-    scoped = scoped.filter((r) => r.app.effectiveScore !== null && r.app.effectiveScore >= filters.minScore!);
-  }
-  if (filters.maxScore !== undefined) {
-    scoped = scoped.filter((r) => r.app.effectiveScore !== null && r.app.effectiveScore <= filters.maxScore!);
-  }
-  if (filters.needsAttention === "pending") {
-    scoped = scoped.filter((r) => r.app.stage === "new" && !r.app.firstReviewedAt);
-  } else if (filters.needsAttention === "failed") {
-    scoped = scoped.filter((r) => r.app.flags.includes("cv_scan_restricted"));
-  } else if (filters.needsAttention === "manual") {
-    scoped = scoped.filter((r) => r.app.aiOptOut || r.app.effectiveTier === "manual_only" || r.app.effectiveTier === "needs_review");
-  } else if (filters.needsAttention === "unscored") {
-    scoped = scoped.filter((r) => r.app.effectiveScore === null);
-  }
+  // Each role has its own rubric. An unscored application is never a zero.
+  const rank = filters.requisitionId && filters.sort !== "newest";
+  const query = db.select({
+    app: a, slug: postings.slug, title: sql<string>`${postingVersions.publicContent}->>'title'`,
+    reference: requisitions.reference, reviewerName: users.name,
+  }).from(a)
+    .innerJoin(postings, eq(a.postingId, postings.id))
+    .innerJoin(postingVersions, versionJoin)
+    .leftJoin(requisitions, eq(a.requisitionId, requisitions.id))
+    .leftJoin(users, eq(a.assignedReviewerId, users.id))
+    .where(and(where, queue === "all" ? undefined : queues[queue]))
+    .orderBy(...(rank
+      ? [sql`${a.effectiveScore} desc nulls last`, asc(a.createdAt), asc(a.id)]
+      : [desc(a.createdAt), asc(a.id)]));
+  const rows = exporting
+    ? await query
+    : await query.limit(Math.min(100, Math.max(1, filters.limit ?? 25))).offset(Math.max(0, filters.offset ?? 0));
 
-  if (filters.q?.trim()) {
-    const q = filters.q.trim().toLowerCase();
-    scoped = scoped.filter(
-      (r) =>
-        r.app.contactSnapshot.fullName.toLowerCase().includes(q) ||
-        r.app.contactSnapshot.email.toLowerCase().includes(q) ||
-        r.app.receiptRef.toLowerCase().includes(q) ||
-        r.version.publicContent.title.toLowerCase().includes(q)
-    );
-  }
-
-  // Score ordering only comparable within same requisition (PRD 8.3); break ties by receipt time
-  if (filters.sort === "score_desc") {
-    scoped.sort((a, b) => {
-      const sa = a.app.effectiveScore ?? -1;
-      const sb = b.app.effectiveScore ?? -1;
-      if (sb !== sa) return sb - sa;
-      return a.app.createdAt.getTime() - b.app.createdAt.getTime();
-    });
-  }
-
-  const total = scoped.length;
-  const offset = Math.max(0, filters.offset ?? 0);
-  const limit = Math.min(100, Math.max(1, filters.limit ?? 25));
-
-  const items = scoped.slice(offset, offset + limit).map(({ app, posting, version, req, reviewer }) => ({
+  const total = queueCounts[queue];
+  const items = rows.map(({ app, slug, title, reference, reviewerName }) => ({
     id: app.id,
     receiptRef: app.receiptRef,
     intakeType: app.intakeType,
@@ -168,15 +149,15 @@ export async function listApplicationsForStaff(
     candidateEmail: app.contactSnapshot.email,
     candidateCity: app.contactSnapshot.city,
     candidateCountry: app.contactSnapshot.country,
-    postingId: posting.id,
-    postingSlug: posting.slug,
-    postingTitle: version.publicContent.title,
+    postingId: app.postingId,
+    postingSlug: slug,
+    postingTitle: title,
     requisitionId: app.requisitionId,
-    requisitionRef: req?.reference ?? null,
+    requisitionRef: reference,
     stage: app.stage,
     tags: app.tags,
     assignedReviewerId: app.assignedReviewerId,
-    assignedReviewerName: reviewer?.name ?? null,
+    assignedReviewerName: reviewerName,
     aiOptOut: app.aiOptOut,
     effectiveScore: app.effectiveScore,
     effectiveTier: app.effectiveTier,
@@ -248,7 +229,13 @@ export async function getApplicationDetailForStaff(applicationId: string, sessio
       db.select().from(referenceRequests).where(eq(referenceRequests.applicationId, applicationId)),
       db.select().from(verificationFindings).where(eq(verificationFindings.applicationId, applicationId)),
       db
-        .select()
+        .select({
+          id: emailMessages.id,
+          templateName: emailMessages.templateName,
+          subject: emailMessages.subject,
+          status: emailMessages.status,
+          createdAt: emailMessages.createdAt,
+        })
         .from(emailMessages)
         .where(eq(emailMessages.applicationId, applicationId))
         .orderBy(desc(emailMessages.createdAt)),
@@ -258,6 +245,18 @@ export async function getApplicationDetailForStaff(applicationId: string, sessio
     ]);
 
   const doc = docRows[0] ?? null;
+  const normEmail = normaliseEmail(row.app.contactSnapshot.email || "");
+  const blockRows = await db
+    .select({ block: applicantReapplyBlocks, actorName: users.name })
+    .from(applicantReapplyBlocks)
+    .leftJoin(users, eq(applicantReapplyBlocks.blockedBy, users.id))
+    .where(
+      or(
+        eq(applicantReapplyBlocks.sourceApplicationId, applicationId),
+        eq(applicantReapplyBlocks.emailNormalised, normEmail)
+      )
+    )
+    .orderBy(desc(applicantReapplyBlocks.blockedAt));
 
   return {
     application: row.app,
@@ -298,6 +297,10 @@ export async function getApplicationDetailForStaff(applicationId: string, sessio
     })),
     verifications: verRows,
     emails: mailRows,
+    reapplyBlocks: blockRows.map((b) => ({
+      ...b.block,
+      blockedByName: b.actorName || "Staff",
+    })),
   };
 }
 
@@ -380,8 +383,15 @@ export async function transitionApplicationStage(input: {
       );
     }
 
-    if (input.toStage === "rejected" && !input.reason?.trim()) {
-      throw new DomainError(422, "REASON_REQUIRED", "A decision reason is required when rejecting an application.");
+    if (
+      (input.toStage === "rejected" || input.toStage === "removed" || input.toStage === "disqualified") &&
+      !input.reason?.trim()
+    ) {
+      throw new DomainError(
+        422,
+        "REASON_REQUIRED",
+        `A decision reason is required when moving an application to ${input.toStage}.`
+      );
     }
 
     const fromStage = app.stage as ApplicationStage;
@@ -446,8 +456,14 @@ export async function transitionApplicationStage(input: {
       recommendation: input.recommendation?.trim() || null,
     });
 
-    // A17: Suppress pending incompatible queued messages on rejection/withdrawal; NEVER send rejection email automatically
-    if (toStage === "rejected" || toStage === "declined" || toStage === "withdrawn") {
+    // A17: Suppress pending incompatible queued messages on rejection/removal/disqualification/withdrawal; NEVER send rejection email automatically
+    if (
+      toStage === "rejected" ||
+      toStage === "removed" ||
+      toStage === "disqualified" ||
+      toStage === "declined" ||
+      toStage === "withdrawn"
+    ) {
       await tx
         .update(emailMessages)
         .set({
@@ -476,6 +492,142 @@ export async function transitionApplicationStage(input: {
 
     return { id: app.id, fromStage, toStage, version: app.version + 1 };
   });
+}
+
+/**
+ * Non-destructive applicant removal & disqualification workflow.
+ * Preserves the full applicant record, suppresses queued interview/offer emails,
+ * transitions the stage, and optionally records a per-posting or platform-wide reapply block.
+ */
+export async function removeApplicantFromOffer(input: {
+  applicationId: string;
+  mode: "remove_consideration" | "disqualify_posting" | "disqualify_global";
+  reason: string;
+  actor: StaffSession;
+}) {
+  const reason = input.reason.trim();
+  if (reason.length < 3) {
+    throw new DomainError(422, "REASON_REQUIRED", "Provide a clear reason (at least 3 characters).");
+  }
+
+  const preDb = await getDb();
+  const preRows = await preDb
+    .select()
+    .from(applications)
+    .where(and(eq(applications.id, input.applicationId), isNull(applications.deletedAt)))
+    .limit(1);
+  const preApp = preRows[0];
+  if (!preApp) throw new DomainError(404, "APPLICATION_NOT_FOUND", "Application not found.");
+
+  await verifyPermission(
+    input.actor,
+    { requireDecide: true, requisitionId: preApp.requisitionId },
+    input.mode === "remove_consideration" ? "application:remove_from_offer" : "application:disqualify"
+  );
+
+  const toStage: ApplicationStage = input.mode === "remove_consideration" ? "removed" : "disqualified";
+  const stageRes = await transitionApplicationStage({
+    applicationId: input.applicationId,
+    toStage,
+    reason,
+    actor: input.actor,
+  });
+
+  const db = await getDb();
+  const flagToAdd = input.mode === "remove_consideration" ? "removed_from_offer" : "disqualified_reapply_blocked";
+  const nextFlags = Array.from(new Set([...(preApp.flags || []), flagToAdd]));
+  await db
+    .update(applications)
+    .set({ flags: nextFlags, updatedAt: new Date() })
+    .where(eq(applications.id, preApp.id));
+
+  let blockId: string | null = null;
+  if (input.mode === "disqualify_posting" || input.mode === "disqualify_global") {
+    const scope = input.mode === "disqualify_global" ? "global" : "posting";
+    const normEmail = normaliseEmail(preApp.contactSnapshot.email || "");
+    const normPhone = (preApp.contactSnapshot.phone || "").replace(/\D/g, "") || null;
+    blockId = newId("blk");
+    await db.insert(applicantReapplyBlocks).values({
+      id: blockId,
+      emailNormalised: normEmail,
+      phoneNormalised: normPhone,
+      scope,
+      postingId: scope === "posting" ? preApp.postingId : null,
+      requisitionId: scope === "posting" ? preApp.requisitionId : null,
+      sourceApplicationId: preApp.id,
+      reason,
+      blockedBy: input.actor.userId,
+    });
+    await db.insert(auditLog).values({
+      id: newId("aud"),
+      actorId: input.actor.userId,
+      actorRole: input.actor.role,
+      action: `application:disqualify_${scope}`,
+      entityType: "application",
+      entityId: preApp.id,
+      metadata: { blockId, scope, postingId: preApp.postingId, reason },
+    });
+  }
+
+  return {
+    ...stageRes,
+    mode: input.mode,
+    blockId,
+    recordPreserved: true,
+  };
+}
+
+export async function liftReapplyDisqualification(input: {
+  applicationId: string;
+  blockId: string;
+  reason: string;
+  actor: StaffSession;
+}) {
+  const reason = input.reason.trim();
+  if (reason.length < 3) {
+    throw new DomainError(422, "REASON_REQUIRED", "Provide a reason for lifting the disqualification.");
+  }
+
+  const db = await getDb();
+  const appRows = await db
+    .select({ requisitionId: applications.requisitionId })
+    .from(applications)
+    .where(and(eq(applications.id, input.applicationId), isNull(applications.deletedAt)))
+    .limit(1);
+  if (!appRows[0]) throw new DomainError(404, "APPLICATION_NOT_FOUND", "Application not found.");
+
+  await verifyPermission(
+    input.actor,
+    { requireDecide: true, requisitionId: appRows[0].requisitionId },
+    "application:lift_disqualification"
+  );
+
+  const now = new Date();
+  const updated = await db
+    .update(applicantReapplyBlocks)
+    .set({
+      liftedBy: input.actor.userId,
+      liftedAt: now,
+      liftReason: reason,
+    })
+    .where(and(eq(applicantReapplyBlocks.id, input.blockId), isNull(applicantReapplyBlocks.liftedAt)))
+    .returning();
+
+  if (!updated[0]) {
+    throw new DomainError(404, "BLOCK_NOT_FOUND", "Active disqualification record not found.");
+  }
+
+  await db.insert(auditLog).values({
+    id: newId("aud"),
+    actorId: input.actor.userId,
+    actorRole: input.actor.role,
+    action: "application:lift_disqualification",
+    entityType: "application",
+    entityId: input.applicationId,
+    metadata: { blockId: input.blockId, reason },
+  });
+
+  return { block: updated[0] };
 }
 
 export async function recordHumanOverride(input: {
@@ -710,7 +862,7 @@ export async function queueStaffCandidateEmail(input: {
       previewOnly: true,
       recipientEmail: row.app.contactSnapshot.email,
       subject: rendered.subject,
-      textBody: rendered.textBody,
+      textBody: maskSecretTokensInText(rendered.textBody),
       templateVersion: rendered.templateVersion,
     };
   }
@@ -1219,7 +1371,7 @@ export async function executeBulkApplicationAction(input: {
  */
 export async function exportApplicationsCsv(
   session: StaffSession,
-  filters: { intakeType?: "application" | "interest"; requisitionId?: string; stage?: string }
+  filters: ApplicationFilters
 ): Promise<string> {
   await verifyPermission(
     session,
@@ -1227,12 +1379,7 @@ export async function exportApplicationsCsv(
     "applications:export"
   );
 
-  const list = await listApplicationsForStaff(session, {
-    intakeType: filters.intakeType ?? "application",
-    requisitionId: filters.requisitionId,
-    stage: filters.stage,
-    limit: 1000,
-  });
+  const list = await queryInbox(session, filters, true);
 
   const headers = [
     "Receipt Ref",

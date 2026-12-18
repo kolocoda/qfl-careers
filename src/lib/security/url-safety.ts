@@ -152,7 +152,7 @@ export function sanitizeExternalHref(rawUrl: string | null | undefined): string 
  */
 export function sanitizeInternalReturnPath(
   raw: string | null | undefined,
-  allowedPrefixes: string[] = ["/jobs", "/admin"],
+  allowedPrefixes: string[] = ["/jobs", "/pro-admin"],
   fallback = "/jobs"
 ): string {
   if (!raw || typeof raw !== "string") return fallback;

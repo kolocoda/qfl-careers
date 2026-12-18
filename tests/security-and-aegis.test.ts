@@ -1,11 +1,12 @@
 import zlib from "zlib";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb, resetTestDatabase } from "@/db/client";
 import {
-  blockedIps,
+  aegisReports,
   emailMessages,
+  blockedIps,
   ipAllowlist,
   securityEvents,
   sessions,
@@ -46,12 +47,17 @@ import {
   generateAegisPdfReport,
   runAegisSecurityScan,
 } from "@/services/aegis-service";
-import { requestStepUpOtp, requireStepUp, verifyStepUpOtp } from "@/services/stepup-service";
-import { POST as loginPost } from "@/app/api/v1/admin/auth/login/route";
-import { GET as exportsGet } from "@/app/api/v1/admin/exports/route";
-import { GET as aegisOverviewGet } from "@/app/api/v1/admin/aegis/overview/route";
-import { POST as aegisBlocksPost } from "@/app/api/v1/admin/aegis/blocks/route";
-import { GET as staffActivityGet } from "@/app/api/v1/admin/aegis/staff-activity/route";
+import { PDFDocument } from "pdf-lib";
+import { reportDates } from "@/lib/aegis-report-period";
+import { getReportActivity } from "@/services/aegis-report";
+import { GET as reportGet, POST as reportPost } from "@/app/api/v1/pro-admin/aegis/reports/route";
+import { request, testKey } from "./passkey-fixture";
+import { requireStepUp } from "@/services/stepup-service";
+import { POST as loginPost } from "@/app/api/v1/pro-admin/auth/login/route";
+import { GET as exportsGet } from "@/app/api/v1/pro-admin/exports/route";
+import { GET as aegisOverviewGet } from "@/app/api/v1/pro-admin/aegis/overview/route";
+import { POST as aegisBlocksPost } from "@/app/api/v1/pro-admin/aegis/blocks/route";
+import { GET as staffActivityGet } from "@/app/api/v1/pro-admin/aegis/staff-activity/route";
 import { middleware } from "@/middleware";
 
 function buildRawPdfWithBody(bodySnippet: string): Buffer {
@@ -116,8 +122,12 @@ async function seedAdminAndRecruiter() {
     },
   ]);
 
-  const adminSess = await createStaffSession(adminId, true, { ipAddress: "127.0.0.1", userAgent: "Vitest" });
-  const recSess = await createStaffSession(recId, true, { ipAddress: "127.0.0.1", userAgent: "Vitest" });
+  const adminKey = testKey(adminId);
+  await adminKey.seed();
+  const recKey = testKey(recId);
+  await recKey.seed();
+  const adminSess = await createStaffSession(adminId, adminKey.id, { ipAddress: "127.0.0.1", userAgent: "Vitest" });
+  const recSess = await createStaffSession(recId, recKey.id, { ipAddress: "127.0.0.1", userAgent: "Vitest" });
 
   const admin: StaffSession = {
     sessionId: adminSess.sessionId,
@@ -153,7 +163,7 @@ async function seedAdminAndRecruiter() {
     mfaVerified: true,
   };
 
-  return { admin, recruiter, adminToken: adminSess.token, recToken: recSess.token };
+  return { adminKey, admin, recruiter, adminToken: adminSess.token, recToken: recSess.token };
 }
 
 describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", () => {
@@ -164,6 +174,7 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     process.env.APP_ENV = "development";
     process.env.APP_ORIGIN = "http://localhost:3000";
     resetRateLimits();
+    await flushSecurityEvents();
     resetSecurityEventCaches();
     await resetTestDatabase();
   });
@@ -229,8 +240,8 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     expect(sanitizeExternalHref("data:text/html,<script>alert(1)</script>")).toBeNull();
     expect(sanitizeExternalHref("https://github.com/qfl-engineer")).toBe("https://github.com/qfl-engineer");
     expect(isSafePublicHttpsUrl("https://172.16.0.1/internal")).toBe(false);
-    expect(isSafePublicHttpsUrl("https://[::1]/admin")).toBe(false);
-    expect(isSafePublicHttpsUrl("https://[::ffff:127.0.0.1]/admin")).toBe(false);
+    expect(isSafePublicHttpsUrl("https://[::1]/pro-admin")).toBe(false);
+    expect(isSafePublicHttpsUrl("https://[::ffff:127.0.0.1]/pro-admin")).toBe(false);
     expect(isSafePublicHttpsUrl("https://169.254.169.254/latest/meta-data")).toBe(false);
     expect(isSafePublicHttpsUrl("https://linkedin.com/in/adaeze")).toBe(true);
     expect(sanitizeInternalReturnPath("//evil.com/phish", ["/jobs"], "/jobs")).toBe("/jobs");
@@ -328,8 +339,8 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     process.env.SIMULATE_AV_DOWN = "false";
   });
 
-  it("enforces Step-Up OTP (single-use, session-bound), RBAC on AEGIS & Staff Activity, and security headers", async () => {
-    const { admin, recruiter, adminToken, recToken } = await seedAdminAndRecruiter();
+  it("enforces passkey step-up (single-use, session-bound), RBAC on AEGIS & Staff Activity, and security headers", async () => {
+    const { adminKey, admin, recruiter, adminToken, recToken } = await seedAdminAndRecruiter();
 
     // Middleware sets strict security headers & blocks honeypot
     const mwOk = middleware(new NextRequest("http://localhost:3000/jobs"));
@@ -347,22 +358,22 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     expect(recCaps.canViewStaffActivity).toBe(false);
 
     const recAegisRes = await aegisOverviewGet(
-      new NextRequest("http://localhost:3000/api/v1/admin/aegis/overview", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/aegis/overview", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${recToken}` },
       })
     );
     expect(recAegisRes.status).toBe(403);
 
     const recStaffRes = await staffActivityGet(
-      new NextRequest("http://localhost:3000/api/v1/admin/aegis/staff-activity", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/aegis/staff-activity", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${recToken}` },
       })
     );
     expect(recStaffRes.status).toBe(403);
 
-    // Export CSV without Step-Up OTP -> blocked with 403 STEPUP_REQUIRED
+    // Export CSV without passkey step-up -> blocked with 403 STEPUP_REQUIRED
     const expBlocked = await exportsGet(
-      new NextRequest("http://localhost:3000/api/v1/admin/exports", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/exports", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       })
     );
@@ -370,35 +381,18 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     const expBlockedJson = await expBlocked.json();
     expect(expBlockedJson.error.code).toBe("STEPUP_REQUIRED");
 
-    // Request Step-Up OTP for Admin
-    await requestStepUpOtp(admin, "127.0.0.1");
-    const db = await getDb();
-    const [otpMail] = await db
-      .select()
-      .from(emailMessages)
-      .where(eq(emailMessages.templateName, "aegis_stepup_otp"))
-      .limit(1);
-    const codeMatch = otpMail.textBody.match(/\b(\d{6})\b/);
-    expect(codeMatch).not.toBeNull();
-    const rawCode = codeMatch![1];
-
-    // Another session of the same admin CANNOT verify this session-bound OTP
-    const otherSess = await createStaffSession(admin.userId, true);
-    await expect(
-      verifyStepUpOtp({ ...admin, sessionId: otherSess.sessionId }, rawCode, "127.0.0.1")
-    ).rejects.toMatchObject({ status: 401 });
-
-    // Valid verification unlocks elevated window
-    const verified = await verifyStepUpOtp(admin, rawCode, "127.0.0.1");
-    expect(verified.remainingSeconds).toBeGreaterThan(500);
+    const cookie = SESSION_COOKIE_NAME + "=" + adminToken;
+    const wrongSession = await adminKey.assertion(cookie);
+    const otherSess = await createStaffSession(admin.userId, adminKey.id);
+    expect((await wrongSession(SESSION_COOKIE_NAME + "=" + otherSess.token)).status).toBe(401);
+    const verify = await adminKey.assertion(cookie);
+    expect((await verify()).status).toBe(200);
     await expect(requireStepUp(admin, "test")).resolves.toBeUndefined();
-
-    // Replay same OTP (single-use check) -> fails!
-    await expect(verifyStepUpOtp(admin, rawCode, "127.0.0.1")).rejects.toMatchObject({ status: 401 });
+    expect((await verify()).status).toBe(401);
 
     // Export CSV now succeeds with active Step-Up session!
     const expOk = await exportsGet(
-      new NextRequest("http://localhost:3000/api/v1/admin/exports", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/exports", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       })
     );
@@ -406,7 +400,7 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
 
     // Super Admin can access Staff Activity overview & detailed user trail
     const staffListRes = await staffActivityGet(
-      new NextRequest("http://localhost:3000/api/v1/admin/aegis/staff-activity", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/aegis/staff-activity", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       })
     );
@@ -415,7 +409,7 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     expect(staffListJson.staff.length).toBeGreaterThanOrEqual(2);
 
     const staffDetailRes = await staffActivityGet(
-      new NextRequest(`http://localhost:3000/api/v1/admin/aegis/staff-activity?userId=${admin.userId}`, {
+      new NextRequest(`http://localhost:3000/api/v1/pro-admin/aegis/staff-activity?userId=${admin.userId}`, {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       })
     );
@@ -423,6 +417,132 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     const staffDetailJson = await staffDetailRes.json();
     expect(staffDetailJson.activeSessions.length).toBeGreaterThanOrEqual(1);
     expect(staffDetailJson.actions.some((a: { action: string }) => a.action === "auth:stepup_verified")).toBe(true);
+  });
+
+  it("uses Lagos calendar boundaries, including Monday, leap days and quarter rollovers", async () => {
+    const now = new Date("2024-03-31T23:10:00Z");
+    expect(reportDates("Today", now)).toEqual({ from: "2024-04-01", to: "2024-04-01" });
+    expect(reportDates("Last week", now)).toEqual({ from: "2024-03-25", to: "2024-03-31" });
+    expect(reportDates("This quarter", now)).toEqual({ from: "2024-04-01", to: "2024-06-30" });
+    expect(reportDates("Last month", new Date("2024-03-01"))).toEqual({ from: "2024-02-01", to: "2024-02-29" });
+    const db = await getDb();
+    for (const [i, time] of [
+      "2024-03-31T22:59:59Z",
+      "2024-03-31T23:00:00Z",
+      "2024-04-01T22:59:59Z",
+      "2024-04-01T23:00:00Z",
+    ].entries()) {
+      await db
+        .insert(securityEvents)
+        .values({
+          id: "test" + i,
+          ip: "192.0.2.1",
+          type: "failed_login",
+          severity: "high",
+          firstSeen: new Date(time),
+          prevHash: "fixture",
+          hash: "fixture" + i,
+        });
+    }
+    const a = await getReportActivity(
+      { frequency: "Daily", ...reportDates("Today", now) },
+      new Date("2024-04-02"),
+    );
+    expect(a.total).toBe(2);
+    expect(a.categories).toEqual([["failed_login", 2]]);
+  });
+
+  it("denies recipient lists and delivery to viewers without management access", async () => {
+    const { recruiter, recToken } = await seedAdminAndRecruiter();
+    const db = await getDb();
+    const cookie = SESSION_COOKIE_NAME + "=" + recToken;
+    await db.update(users).set({ canViewAegis: true }).where(eq(users.id, recruiter.userId));
+    const list = await reportGet(
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/aegis/reports?recipients=1", {
+        headers: { cookie },
+      }),
+    );
+    expect(list.status).toBe(403);
+    const res = await reportPost(
+      request(
+        { action: "email", frequency: "Daily", ...reportDates("Today"), recipientIds: ["usr_sec_admin"] },
+        cookie,
+        "aegis/reports",
+      ),
+    );
+    expect(res.status).toBe(403);
+    expect(await db.select().from(aegisReports)).toHaveLength(0);
+  });
+
+  it("separates local downloads from passkey-approved delivery and uses the downloaded bytes for each email", async () => {
+    const { adminKey, admin, recruiter, adminToken, recToken } = await seedAdminAndRecruiter();
+    const db = await getDb();
+    const cookie = SESSION_COOKIE_NAME + "=" + adminToken;
+    const viewer = SESSION_COOKIE_NAME + "=" + recToken;
+    const url = "http://localhost:3000/api/v1/pro-admin/aegis/reports";
+    const get = (q: string, token = cookie) => reportGet(new NextRequest(url + q, { headers: { cookie: token } }));
+    const post = (body: object, token = cookie) => reportPost(request(body, token, "aegis/reports"));
+    const input = { frequency: "Monthly", ...reportDates("Last month") };
+    const email = { ...input, action: "email", recipientIds: [admin.userId] };
+    await db.update(users).set({ canViewAegis: true }).where(eq(users.id, recruiter.userId));
+    expect((await post({ ...input, action: "download", from: "2025-02-31" })).status).toBe(400);
+    expect((await post({ ...input, action: "download", from: "2024-06-01", to: "2024-05-31" })).status).toBe(400);
+    expect((await post({ ...email, action: "download" })).status).toBe(400);
+    const list = await (await get("?recipients=1")).json();
+    expect(list.recipients).toHaveLength(1);
+    expect(list.recipients[0].email).toContain("***");
+    expect((await (await post(email)).json()).error.code).toBe("STEPUP_REQUIRED");
+    expect(await db.select().from(aegisReports)).toHaveLength(0);
+    const dl = await post({ ...input, action: "download" }, viewer);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-disposition")).toContain(input.from + "-to-" + input.to);
+    expect((await PDFDocument.load(await dl.arrayBuffer())).getPageCount()).toBe(3);
+    expect((await get("?download=pdf&type=weekly_auto")).status).toBe(200);
+    expect((await db.select().from(aegisReports)).every((r) => !r.sentAt && r.reportType === "on_demand")).toBe(
+      true,
+    );
+    expect(await db.select().from(emailMessages)).toHaveLength(0);
+
+    const verify = await adminKey.assertion(cookie);
+    expect((await verify()).status).toBe(200);
+    for (const ids of [[recruiter.userId], [admin.userId, admin.userId], ["unknown"], []]) {
+      expect((await post({ ...email, recipientIds: ids })).status).toBe(400);
+    }
+    await db
+      .insert(users)
+      .values({
+        id: "usr_other",
+        email: "other@example.test",
+        role: "admin",
+        name: "Other admin",
+        passwordHash: "fixture",
+      });
+    const fetchMock = vi
+      .fn(async (_url: unknown, _init?: RequestInit) => Response.json({ id: "test_message" }))
+      .mockResolvedValueOnce(Response.json({ error: "outage" }, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RESEND_API_KEY", "test");
+    vi.stubEnv("EMAIL_TEST_SINK_ONLY", "false");
+    vi.stubEnv("SECURITY_EMAIL_DRY_RUN", "false");
+    try {
+      const res = await post({ ...email, recipientIds: [admin.userId, "usr_other"] });
+      expect(res.status).toBe(200);
+      const bytes = Buffer.from(await res.arrayBuffer()).toString("base64");
+      const delivery = JSON.parse(decodeURIComponent(res.headers.get("X-Aegis-Delivery")!));
+      expect(delivery).toEqual({ mode: "live", accepted: 1, failed: ["usr_other"] });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      for (const [, init] of fetchMock.mock.calls) {
+        const body = JSON.parse(String(init?.body));
+        expect(body.to).toHaveLength(1);
+        expect(body.attachments[0].content).toBe(bytes);
+        expect(body.html).toContain("lockup-white");
+      }
+      expect((await db.select().from(emailMessages)).map((m) => m.status).sort()).toEqual(["failed", "sent"]);
+      expect((await db.select().from(aegisReports)).filter((r) => r.sentAt)).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("aggregates events, verifies hash-chain tampering, enforces auto-block & allowlist, and validates AEGIS status state machine", async () => {
@@ -526,10 +646,10 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     });
     expect((await isIpBlocked("127.0.0.1")).blocked).toBe(false);
 
-    // Unblock requires Step-Up OTP!
+    // Unblock requires passkey step-up!
     const [blk] = await db.select().from(blockedIps).where(eq(blockedIps.ipOrCidr, attackerIp)).limit(1);
     const unblockDenied = await aegisBlocksPost(
-      new NextRequest("http://localhost:3000/api/v1/admin/aegis/blocks", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/aegis/blocks", {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -565,7 +685,7 @@ describe("Phase 1–7 Security Hardening, PDF Pipeline & AEGIS Command Centre", 
     // 5. Brute-force login triggers lockout & emits AEGIS event
     for (let i = 0; i < 5; i++) {
       const r = await loginPost(
-        new NextRequest("http://localhost:3000/api/v1/admin/auth/login", {
+        new NextRequest("http://localhost:3000/api/v1/pro-admin/auth/login", {
           method: "POST",
           headers: {
             "content-type": "application/json",

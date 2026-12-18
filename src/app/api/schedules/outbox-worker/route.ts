@@ -5,7 +5,7 @@ export const runtime = "nodejs";
 
 /**
  * Private Vercel Schedule target (no public URL, invoked only by Vercel's scheduler).
- * Drains any pending email outbox / CV screening jobs every 15 minutes as a durability backstop.
+ * Retries pending email and screening jobs every 15 minutes.
  */
 export const POST = handleSchedule(async () => {
   await processOutboxBatch(30);

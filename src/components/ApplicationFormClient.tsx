@@ -120,7 +120,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
   const [staleReloadBanner, setStaleReloadBanner] = useState<string | null>(null);
   const errorBannerRef = useRef<HTMLDivElement>(null);
 
-  // Create attempt lazily on mount or when posting version refreshes
+  // Start the session at upload so reading the form does not consume its lifetime.
   const ensureAttempt = async (pId: string, pVerId: string) => {
     if (attempt) return attempt;
     const res = await fetch("/api/v1/attempts", {
@@ -141,16 +141,20 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
     return next;
   };
 
-  useEffect(() => {
-    ensureAttempt(posting.id, posting.postingVersionId).catch((e) => {
-      setErrorSummary(e instanceof Error ? e.message : "Could not start submission.");
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const restartUpload = () => {
+    setAttempt(null);
+    setUploadedDoc(null);
+    setStep(2);
+    setErrorSummary("Your upload session expired. Your answers are still here. Please attach your PDF again.");
+  };
 
   const handleFileChange = async (file: File | null) => {
-    if (!file) return;
+    if (!file || uploading) return;
     setUploadError(null);
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      setUploadError("Choose a PDF file for your CV.");
+      return;
+    }
     if (file.size > 5 * 1024 * 1024) {
       setUploadError("File exceeds the 5 MB limit. Please upload a smaller PDF.");
       return;
@@ -168,10 +172,12 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
         body: fd,
       });
       const json = await res.json();
+      if (json?.error?.code === "INVALID_ATTEMPT") return restartUpload();
       if (!res.ok) {
         setUploadError(json?.error?.message || "Upload failed. Check that your file is a valid PDF.");
         return;
       }
+      setErrorSummary(null);
       setUploadedDoc({
         documentId: json.documentId,
         filename: json.filename,
@@ -236,7 +242,15 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || uploading) return;
+    if (step === 1) {
+      if (validateStep1()) setStep(2);
+      return;
+    }
+    if (step === 2) {
+      if (validateStep2()) setStep(3);
+      return;
+    }
     const errs: Record<string, string> = {};
     if (!noticeAcknowledged) errs.noticeAcknowledged = "Please acknowledge the recruitment privacy notice.";
     if (isInterest && !provisionalAcknowledged) {
@@ -313,6 +327,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
 
       const json = await res.json();
 
+      if (json?.error?.code === "INVALID_ATTEMPT") return restartUpload();
       if (res.status === 409 && json?.error?.code === "STALE_POSTING_VERSION") {
         // Reload updated questions while preserving typed answers and prompt candidate (A07)
         const freshRes = await fetch(`/api/v1/jobs/${posting.slug}`);
@@ -651,13 +666,14 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
                 </div>
                 <label className="min-h-[38px] cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Replace CV
+                  {uploading ? "Replacing…" : "Replace CV"}
                   <input
+                    disabled={uploading}
                     id="cv-upload"
                     type="file"
                     accept=".pdf,application/pdf"
                     className="sr-only"
-                    onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
+                    onChange={e => { void handleFileChange(e.target.files?.[0] ?? null); e.target.value = ""; }}
                   />
                 </label>
               </div>
@@ -671,10 +687,10 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
                 <input
                   id="cv-upload"
                   type="file"
-                  accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  accept=".pdf,application/pdf"
                   className="sr-only"
                   disabled={uploading}
-                  onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
+                  onChange={e => { void handleFileChange(e.target.files?.[0] ?? null); e.target.value = ""; }}
                 />
               </label>
             )}
@@ -899,6 +915,7 @@ export function ApplicationFormClient({ posting: initialPosting, noticeVersion }
             </button>
             <button
               type="button"
+              disabled={uploading}
               onClick={() => {
                 if (validateStep2()) setStep(3);
               }}

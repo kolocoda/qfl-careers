@@ -15,12 +15,19 @@ export const metadata: Metadata = {
     "Join Quantum Forge Labs in Enugu, Nigeria. Explore careers across SMT electronics manufacturing, LED lighting, telecom engineering, quality assurance and commercial teams.",
   robots: isPreview ? { index: false, follow: false } : { index: true, follow: true },
   openGraph: {
-    title: "Quantum Forge Labs Careers",
-    description: "Build electronics in Enugu, Nigeria with Quantum Forge Labs.",
+    title: "Quantum Forge Labs Careers — Build Electronics in Enugu",
+    description:
+      "Join Quantum Forge Labs in Enugu, Nigeria. Explore careers across SMT electronics manufacturing, LED lighting, telecom engineering, quality assurance and commercial leadership.",
     url: origin,
     siteName: "Quantum Forge Labs Careers",
-    images: ["/images/inspection.webp"],
+    locale: "en_NG",
     type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Quantum Forge Labs Careers — Build Electronics in Enugu",
+    description:
+      "Explore careers across SMT electronics manufacturing, LED lighting, telecom hardware, quality assurance and commercial leadership in Enugu, Nigeria.",
   },
 };
 

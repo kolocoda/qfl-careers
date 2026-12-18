@@ -1,8 +1,8 @@
 import { cookies } from "next/headers";
 import { NextRequest } from "next/server";
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { getDb } from "@/db/client";
-import { auditLog, requisitionAssignments, sessions, users } from "@/db/schema";
+import { getDb, type AppDb } from "@/db/client";
+import { auditLog, requisitionAssignments, sessions, staffPasskeys, users } from "@/db/schema";
 import { newId, randomToken, sha256 } from "./crypto";
 import { getAppEnv } from "./env";
 import { verifyCsrfProtection } from "./security/csrf";
@@ -48,10 +48,13 @@ export class AuthError extends Error {
 
 export async function createStaffSession(
   userId: string,
-  mfaVerified = true,
-  context?: { ipAddress?: string | null; userAgent?: string | null }
+  verifiedPasskeyId: string,
+  context?: { ipAddress?: string | null; userAgent?: string | null },
+  transaction?: AppDb
 ): Promise<{ token: string; sessionId: string; expiresAt: Date }> {
-  const db = await getDb();
+  const db = transaction ?? await getDb();
+  const [key] = await db.select({ id: staffPasskeys.id }).from(staffPasskeys).where(and(eq(staffPasskeys.userId, userId), eq(staffPasskeys.id, verifiedPasskeyId)));
+  if (!key) throw new AuthError(403, "PASSKEY_REQUIRED", "Sign in with your passkey.");
   const token = randomToken(32);
   const tokenHash = sha256(token);
   const sessionId = newId("sess");
@@ -62,7 +65,8 @@ export async function createStaffSession(
     id: sessionId,
     userId,
     tokenHash,
-    mfaVerifiedAt: mfaVerified ? now : null,
+    passkeyId: key.id,
+    mfaVerifiedAt: now,
     lastActiveAt: now,
     ipAddress: context?.ipAddress?.slice(0, 64) ?? null,
     userAgent: context?.userAgent?.slice(0, 256) ?? null,
@@ -122,14 +126,15 @@ export async function resolveSessionFromToken(token: string | undefined): Promis
       canViewAllAiUsage: users.canViewAllAiUsage,
       canViewAegis: users.canViewAegis,
       canManageAegis: users.canManageAegis,
-      mfaRequired: users.mfaRequired,
       isActive: users.isActive,
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
+    .innerJoin(staffPasskeys, and(eq(staffPasskeys.id, sessions.passkeyId), eq(staffPasskeys.userId, users.id)))
     .where(
       and(
         eq(sessions.tokenHash, tokenHash),
+        isNull(users.temporaryPasswordUntil),
         isNull(sessions.revokedAt),
         gt(sessions.expiresAt, now)
       )
@@ -138,7 +143,7 @@ export async function resolveSessionFromToken(token: string | undefined): Promis
 
   const row = rows[0];
   if (!row || !row.isActive) return null;
-  if (row.mfaRequired && !row.mfaVerifiedAt) return null;
+  if (!row.mfaVerifiedAt) return null;
 
   // Enforce idle session timeout
   if (row.lastActiveAt && now.getTime() - row.lastActiveAt.getTime() > SESSION_IDLE_TIMEOUT_MS) {
@@ -206,10 +211,11 @@ export function buildSessionCookieOptions(expiresAt: Date) {
 export function assertSameOriginIfBrowser(req: NextRequest): void {
   const check = verifyCsrfProtection(req);
   if (!check.ok) {
+    const vercelIp = process.env.VERCEL === "1" ? req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : null;
     emitSecurityEvent({
       type: "csrf_failure",
       severity: "high",
-      ip: req.headers.get("x-real-ip") || "127.0.0.1",
+      ip: vercelIp || req.headers.get("x-real-ip") || "127.0.0.1",
       method: req.method,
       path: req.nextUrl.pathname,
       userAgent: req.headers.get("user-agent"),

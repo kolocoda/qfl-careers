@@ -14,5 +14,5 @@ export default async function SearchRedirectPage({
     else if (Array.isArray(v) && v[0]) qs.set(k, v[0]);
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  redirect(`/admin/search${suffix}`);
+  redirect(`/pro-admin/search${suffix}`);
 }

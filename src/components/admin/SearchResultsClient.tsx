@@ -127,7 +127,7 @@ export function SearchResultsClient({
       if (next.department) sp.set("department", next.department);
       if (next.from) sp.set("from", next.from);
       if (next.to) sp.set("to", next.to);
-      router.replace(`/admin/search?${sp.toString()}`, { scroll: false });
+      router.replace(`/pro-admin/search?${sp.toString()}`, { scroll: false });
     },
     [router]
   );

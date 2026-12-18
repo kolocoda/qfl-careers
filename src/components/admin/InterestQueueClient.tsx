@@ -41,7 +41,7 @@ export function InterestQueueClient({
     setBusyId(interestId);
     setMessage(null);
     try {
-      const res = await fetch(`/api/v1/admin/applications/${interestId}`, {
+      const res = await fetch(`/api/v1/pro-admin/applications/${interestId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "invite_interest", targetPostingId }),
@@ -157,7 +157,7 @@ export function InterestQueueClient({
                     )}
                     <td className="px-4 py-3 text-right">
                       <Link
-                        href={`/admin/applications/${item.id}`}
+                        href={`/pro-admin/applications/${item.id}`}
                         className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-800 hover:border-indigo-400"
                       >
                         View

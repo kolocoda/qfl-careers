@@ -60,6 +60,31 @@ export function getEmailFrom(): string {
   return process.env.EMAIL_FROM || "Quantum Forge Labs Careers <careers@quantumforgelabs.com>";
 }
 
+export function getSecurityAlertFrom(): string {
+  return process.env.SECURITY_ALERT_FROM?.trim() || getEmailFrom();
+}
+
+export function getSecurityAlertFallbackEmail(): string | null {
+  const raw = process.env.SECURITY_ALERT_FALLBACK_EMAIL?.trim();
+  return raw && raw.includes("@") ? raw.toLowerCase() : null;
+}
+
+export function isSecurityEmailDryRun(): boolean {
+  return process.env.SECURITY_EMAIL_DRY_RUN === "true";
+}
+
+export function isAegisKillSwitchEnvOn(): boolean {
+  return process.env.AEGIS_AI_RESPONDER_KILL_SWITCH === "true";
+}
+
+export function getDefaultAegisAutonomyMode(): "off" | "suggest_only" | "auto_low_risk" | "auto_low_and_medium" {
+  const raw = (process.env.AEGIS_AI_AUTONOMY_DEFAULT || "auto_low_risk").trim();
+  if (raw === "off" || raw === "suggest_only" || raw === "auto_low_risk" || raw === "auto_low_and_medium") {
+    return raw;
+  }
+  return "auto_low_risk";
+}
+
 export function getEmailReplyTo(): string {
   return process.env.EMAIL_REPLY_TO || "careers-support@quantumforgelabs.com";
 }

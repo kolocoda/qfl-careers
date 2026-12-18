@@ -3,5 +3,5 @@ import { redirect } from "next/navigation";
 export const dynamic = "force-dynamic";
 
 export default function IntelligenceRedirectPage() {
-  redirect("/admin/intelligence");
+  redirect("/pro-admin/intelligence");
 }

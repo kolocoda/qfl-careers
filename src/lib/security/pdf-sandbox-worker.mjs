@@ -215,16 +215,50 @@ function inspectAndExtract(buffer) {
     }
   }
 
-  // Decompress streams with strict size & compression-ratio caps + extract text
+  // Decompress streams with strict size & compression-ratio caps + extract text (ASCII literal & hex/UTF-16)
   const chunks = [];
+  const decodePdfHexString = (hexRaw) => {
+    const clean = hexRaw.replace(/[^0-9A-Fa-f]/g, "");
+    if (!clean) return "";
+    const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
+    const buf = Buffer.from(padded, "hex");
+    if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+      let out = "";
+      for (let i = 2; i + 1 < buf.length; i += 2) {
+        out += String.fromCharCode((buf[i] << 8) | buf[i + 1]);
+      }
+      return out;
+    }
+    // Heuristic for UTF-16BE without BOM (common in Word/Docs CID streams: 0x00 0x41 0x00 0x42)
+    if (buf.length >= 4 && buf.length % 2 === 0) {
+      let zeroEven = 0;
+      for (let i = 0; i < buf.length; i += 2) {
+        if (buf[i] === 0x00) zeroEven++;
+      }
+      if (zeroEven / (buf.length / 2) > 0.7) {
+        let out = "";
+        for (let i = 0; i + 1 < buf.length; i += 2) {
+          out += String.fromCharCode((buf[i] << 8) | buf[i + 1]);
+        }
+        return out;
+      }
+    }
+    return buf.toString("latin1");
+  };
+
   const extractFromContent = (content) => {
     for (const m of content.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g)) {
       chunks.push(decodePdfLiteralString(m[1]));
     }
+    for (const m of content.matchAll(/<([0-9A-Fa-f\s]{2,4000})>\s*Tj/g)) {
+      const dec = decodePdfHexString(m[1]);
+      if (dec.trim()) chunks.push(dec);
+    }
     for (const arr of content.matchAll(/\[([\s\S]*?)\]\s*TJ/g)) {
       let line = "";
-      for (const p of arr[1].matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g)) {
-        line += decodePdfLiteralString(p[1]);
+      for (const token of arr[1].matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]{2,4000})>/g)) {
+        if (token[1] !== undefined) line += decodePdfLiteralString(token[1]);
+        else if (token[2] !== undefined) line += decodePdfHexString(token[2]);
       }
       if (line.trim()) chunks.push(line);
     }

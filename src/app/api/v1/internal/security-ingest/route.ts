@@ -1,10 +1,11 @@
-import { NextRequest } from "next/server";
+import { after, NextRequest } from "next/server";
 import { z } from "zod";
 import { SECURITY_EVENT_TYPES } from "@/db/schema";
 import { timingSafeEqualStr } from "@/lib/crypto";
 import { getInternalWorkerSecret } from "@/lib/env";
 import { handleApiError, jsonOk } from "@/lib/http";
-import { emitSecurityEvent } from "@/services/security-events-service";
+import { parseStrictJson } from "@/lib/security/input-guard";
+import { persistSecurityEvent } from "@/services/security-events-service";
 
 export const runtime = "nodejs";
 
@@ -31,8 +32,10 @@ export async function POST(req: NextRequest) {
       return jsonOk({ error: { code: "UNAUTHORIZED", message: "Forbidden." } }, 401);
     }
 
-    const parsed = ingestSchema.parse(await req.json());
-    emitSecurityEvent(parsed);
+    const parsed = await parseStrictJson(req, ingestSchema, { skipInjectionScan: true });
+    after(async () => {
+      await persistSecurityEvent(parsed);
+    });
     return jsonOk({ accepted: true }, 202);
   } catch (err) {
     return handleApiError(err, req);

@@ -3,7 +3,7 @@ import { uploadAttemptDocument } from "@/services/intake-service";
 import { getClientIp, handleApiError, jsonOk } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { DocumentValidationError, MAX_CV_BYTES } from "@/lib/documents";
-import { emitSecurityEvent } from "@/services/security-events-service";
+import { emitSecurityEvent, isIpBlocked } from "@/services/security-events-service";
 
 export const runtime = "nodejs";
 
@@ -14,6 +14,12 @@ export async function POST(
   const ip = getClientIp(req);
   const ua = req.headers.get("user-agent");
   try {
+    if ((await isIpBlocked(ip)).blocked) {
+      return jsonOk(
+        { error: { code: "IP_BLOCKED", message: "Access temporarily blocked by security policy." } },
+        403
+      );
+    }
     const rl = checkRateLimit(`upload:${ip}`, 20, 60_000, {
       ip,
       path: req.nextUrl.pathname,

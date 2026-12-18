@@ -17,28 +17,38 @@ function isValidIpLiteral(candidate: string): boolean {
 
 /**
  * Resolves the real client IP safely behind trusted reverse proxies (Phase 5).
- * - Only trusts `cf-connecting-ip` / `x-forwarded-for` / `x-real-ip` when `TRUSTED_PROXY_IPS`
- *   or `TRUST_PROXY=true` / `VERCEL=1` is configured, preventing trivial spoofing of X-Forwarded-For.
- * - When `TRUSTED_PROXY_IPS` lists proxy IPs, walks X-Forwarded-For right-to-left skipping trusted hops.
+ * - On Vercel (`VERCEL=1`), trusts ONLY `x-vercel-forwarded-for` (edge-overwritten, non-spoofable)
+ *   and `x-real-ip` — NEVER `cf-connecting-ip` unless `TRUST_CLOUDFLARE=true` is explicitly set.
+ * - When `TRUSTED_PROXY_IPS` lists proxy IPs, walks `x-forwarded-for` right-to-left skipping trusted hops.
+ * - Never falls back to spoofable client-supplied headers when running directly without a trusted proxy.
  */
 export function getClientIp(req: NextRequest): string {
+  const isVercel = process.env.VERCEL === "1";
+  const trustCloudflare = process.env.TRUST_CLOUDFLARE === "true";
   const trustedProxyFlag =
     process.env.TRUST_PROXY === "true" ||
-    process.env.VERCEL === "1" ||
+    isVercel ||
     process.env.NODE_ENV === "test";
   const trustedList = (process.env.TRUSTED_PROXY_IPS || "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
 
-  // Cloudflare single-hop header (only when proxy is trusted)
-  if (trustedProxyFlag || trustedList.length > 0) {
+  // Only trust Cloudflare header when Cloudflare is explicitly configured in front of the app
+  if (trustCloudflare) {
     const cfIp = req.headers.get("cf-connecting-ip")?.trim();
     if (cfIp && isValidIpLiteral(cfIp)) return cfIp;
+  }
 
+  // On Vercel, `x-vercel-forwarded-for` is authoritatively set by Vercel Edge (cannot be spoofed)
+  if (isVercel) {
     const vercelFwd = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
     if (vercelFwd && isValidIpLiteral(vercelFwd)) return vercelFwd;
+    const realIp = req.headers.get("x-real-ip")?.trim();
+    if (realIp && isValidIpLiteral(realIp)) return realIp;
+  }
 
+  if (trustedProxyFlag || trustedList.length > 0) {
     const xff = req.headers.get("x-forwarded-for");
     if (xff) {
       const hops = xff
@@ -54,7 +64,8 @@ export function getClientIp(req: NextRequest): string {
             }
           }
         }
-        return hops[0];
+        // Take the rightmost hop added by the trusted proxy rather than client-prepended hops[0]
+        return hops[hops.length - 1];
       }
     }
 

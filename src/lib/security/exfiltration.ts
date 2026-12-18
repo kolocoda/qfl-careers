@@ -38,7 +38,7 @@ export function trackCvDownloadExfiltration(
       userId: session.userId,
       sessionId: session.sessionId,
       method: "GET",
-      path: `/api/v1/admin/documents/${documentId}/download`,
+      path: `/api/v1/pro-admin/documents/${documentId}/download`,
       matchedRule: offHours ? "off_hours_bulk_cv_download" : "high_volume_cv_download",
       payloadExcerpt: `user=${session.role} downloads_10m=${count10m} off_hours_wat=${offHours}`,
     });
@@ -58,7 +58,7 @@ export function trackBulkExportExfiltration(session: StaffSession, ip: string, r
       userId: session.userId,
       sessionId: session.sessionId,
       method: "GET",
-      path: "/api/v1/admin/exports",
+      path: "/api/v1/pro-admin/exports",
       matchedRule: offHours ? "off_hours_csv_export" : "large_csv_export",
       payloadExcerpt: `rows=${rowCount} off_hours_wat=${offHours}`,
     });

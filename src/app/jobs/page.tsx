@@ -28,6 +28,7 @@ export default async function JobsPage({
   const offset = typeof sp.offset === "string" && /^\d{1,6}$/.test(sp.offset) ? Number(sp.offset) : 0;
   const initialData = await listPublicPostings({
     intakeType: initialType,
+    includePaused: true,
     q: typeof sp.q === "string" ? sp.q : undefined,
     department: typeof sp.department === "string" ? sp.department : undefined,
     productLine: typeof sp.productLine === "string" ? sp.productLine : undefined,

@@ -35,17 +35,17 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { href: "/admin", label: "Overview", icon: LayoutDashboard, exact: true, group: "core", canView: (c) => c.canViewOverview },
-  { href: "/admin/catalogue", label: "Catalogue", icon: BookOpen, group: "core", canView: (c) => c.canViewCatalogue },
-  { href: "/admin/jobs", label: "Jobs & Rubrics", icon: Briefcase, group: "core", canView: (c) => c.canViewJobs },
-  { href: "/admin/applications", label: "Applications", icon: Inbox, group: "core", canView: (c) => c.canViewApplications },
-  { href: "/admin/interest", label: "POS Interest", icon: Sparkles, group: "core", canView: (c) => c.canViewPosInterest },
-  { href: "/admin/intelligence", label: "Intelligence", icon: BrainCircuit, group: "ops", canView: (c) => c.canUseIntelligence },
-  { href: "/admin/communications", label: "Communications", icon: Mail, group: "ops", canView: (c) => c.canViewCommunications },
-  { href: "/admin/reports", label: "Reports", icon: BarChart3, group: "ops", canView: (c) => c.canViewReports },
-  { href: "/admin/pipeline", label: "Pipeline & Audit", icon: Activity, group: "ops", canView: (c) => c.canViewPipeline },
-  { href: "/admin/aegis", label: "AEGIS Security", icon: Shield, group: "ops", canView: (c) => c.canViewAegis },
-  { href: "/admin/settings", label: "Settings & Privacy", icon: Settings, group: "ops", canView: (c) => c.canViewSettings },
+  { href: "/pro-admin", label: "Overview", icon: LayoutDashboard, exact: true, group: "core", canView: (c) => c.canViewOverview },
+  { href: "/pro-admin/catalogue", label: "Catalogue", icon: BookOpen, group: "core", canView: (c) => c.canViewCatalogue },
+  { href: "/pro-admin/jobs", label: "Jobs & Rubrics", icon: Briefcase, group: "core", canView: (c) => c.canViewJobs },
+  { href: "/pro-admin/applications", label: "Applications", icon: Inbox, group: "core", canView: (c) => c.canViewApplications },
+  { href: "/pro-admin/interest", label: "POS Interest", icon: Sparkles, group: "core", canView: (c) => c.canViewPosInterest },
+  { href: "/pro-admin/intelligence", label: "Intelligence", icon: BrainCircuit, group: "ops", canView: (c) => c.canUseIntelligence },
+  { href: "/pro-admin/communications", label: "Communications", icon: Mail, group: "ops", canView: (c) => c.canViewCommunications },
+  { href: "/pro-admin/reports", label: "Reports", icon: BarChart3, group: "ops", canView: (c) => c.canViewReports },
+  { href: "/pro-admin/pipeline", label: "Pipeline & Audit", icon: Activity, group: "ops", canView: (c) => c.canViewPipeline },
+  { href: "/pro-admin/aegis", label: "AEGIS Security", icon: Shield, group: "ops", canView: (c) => c.canViewAegis },
+  { href: "/pro-admin/settings", label: "Settings & Privacy", icon: Settings, group: "ops", canView: (c) => c.canViewSettings },
 ];
 
 export function AdminShell({
@@ -66,12 +66,12 @@ export function AdminShell({
   const handleLogout = async () => {
     setLogoutError(false);
     try {
-      const response = await fetch("/api/v1/admin/auth/logout", { method: "POST" });
+      const response = await fetch("/api/v1/pro-admin/auth/logout", { method: "POST" });
       if (!response.ok) {
         setLogoutError(true);
         return;
       }
-      router.replace("/admin/login");
+      router.replace("/pro-admin/login");
       router.refresh();
     } catch {
       setLogoutError(true);
@@ -81,7 +81,7 @@ export function AdminShell({
   const navContent = (
     <div className="staff-rail flex h-full flex-col text-slate-200">
       <div className="flex items-center justify-between border-b border-white/10 px-5 py-6">
-        <Link href="/admin" className="flex items-center gap-2.5">
+        <Link href="/pro-admin" className="flex items-center gap-2.5">
           <img className="invert" src="/brand/lockup.png" width="174" alt="Quantum Forge Labs" />
         </Link>
         <button
@@ -155,7 +155,7 @@ export function AdminShell({
 
   const currentNavLabel =
     NAV_ITEMS.find((item) => (item.exact ? pathname === item.href : pathname.startsWith(item.href)))
-      ?.label || (pathname.startsWith("/admin/search") ? "Search" : undefined);
+      ?.label || (pathname.startsWith("/pro-admin/search") ? "Search" : undefined);
 
   return (
     <div className="workspace min-h-screen flex bg-slate-50">
@@ -198,16 +198,16 @@ export function AdminShell({
 
         <div className="workspace-path hidden lg:flex sticky top-0 z-30">
           <div className="flex items-center gap-2 shrink-0">
-            <Link href="/admin">Recruitment</Link>
+            <Link href="/pro-admin">Recruitment</Link>
             <ChevronRight size={14} />
             <span>{currentNavLabel}</span>
-            {pathname.startsWith("/admin/applications/") && (
+            {pathname.startsWith("/pro-admin/applications/") && (
               <>
                 <ChevronRight size={14} />
                 <span>Candidate review</span>
               </>
             )}
-            {pathname.startsWith("/admin/reports/") && (
+            {pathname.startsWith("/pro-admin/reports/") && (
               <>
                 <ChevronRight size={14} />
                 <span>Saved report</span>

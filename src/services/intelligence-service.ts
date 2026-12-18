@@ -15,12 +15,13 @@ import {
   type StoredToolCall,
 } from "@/db/schema";
 import { AuthError, getScopedRequisitionIds, verifyPermission, type StaffSession } from "@/lib/auth";
-import { newId } from "@/lib/crypto";
+import { newId, sha256 } from "@/lib/crypto";
 import { escapeCsvCell } from "@/lib/documents";
 import { getAiMaxOutputTokens, getOpenAiApiKey, getOpenAiBaseUrl } from "@/lib/env";
 import { DomainError } from "./jobs-service";
 import {
   getAiModelById,
+  getAiPrivacyAndRetentionSettings,
   getDefaultEnabledModel,
   getTitleGenerationModel,
   type AiModelRecord,
@@ -189,8 +190,8 @@ export async function updateConversationMeta(
     .where(and(eq(aiConversations.id, conversationId), isNull(aiConversations.deletedAt)))
     .limit(1);
   if (!conv) throw new DomainError(404, "CONVERSATION_NOT_FOUND", "Conversation not found.");
-  if (conv.userId !== session.userId && session.role !== "admin") {
-    throw new AuthError(403, "FORBIDDEN", "You can only modify your own conversations.");
+  if (conv.userId !== session.userId) {
+    throw new AuthError(403, "FORBIDDEN", "Chat history is segmented per user; you can only modify your own conversations.");
   }
 
   if (patch.modelId) {
@@ -447,8 +448,8 @@ export async function streamIntelligenceTurn(input: {
     .where(and(eq(aiConversations.id, input.conversationId), isNull(aiConversations.deletedAt)))
     .limit(1);
   if (!conv) throw new DomainError(404, "CONVERSATION_NOT_FOUND", "Conversation not found.");
-  if (conv.userId !== input.session.userId && input.session.role !== "admin") {
-    throw new AuthError(403, "FORBIDDEN", "Cannot post into another user's conversation.");
+  if (conv.userId !== input.session.userId) {
+    throw new AuthError(403, "FORBIDDEN", "Chat history is segmented per user; cannot post into another user's conversation.");
   }
 
   const targetModelId = input.modelId || conv.modelId;
@@ -807,24 +808,56 @@ export async function streamIntelligenceTurn(input: {
 // Platform-Wide Insights (On-Demand & Scheduled, Persisted & Viewable)
 // ---------------------------------------------------------------------------
 
+function insightScope(ids: string[] | null) {
+  return ids === null ? "all_requisitions" : "assigned_" + sha256(JSON.stringify([...ids].sort()));
+}
+
 export async function listPlatformInsights(session: StaffSession) {
   await verifyPermission(session, { requireIntelligenceUse: true }, "intelligence:list_insights");
   const db = await getDb();
-  return db.select().from(aiInsights).orderBy(desc(aiInsights.createdAt)).limit(25);
+  const ids = await getScopedRequisitionIds(session);
+  // A change of assignments must also revoke access to earlier snapshots.
+  return db.select().from(aiInsights).where(and(
+    eq(aiInsights.scopeSummary, insightScope(ids)),
+    ids === null ? undefined : eq(aiInsights.generatedBy, session.userId),
+  )).orderBy(desc(aiInsights.createdAt)).limit(25);
 }
 
 export async function generatePlatformInsights(
   session: StaffSession,
-  scheduleType: "on_demand" | "daily" | "weekly" = "on_demand"
+  scheduleType: "on_demand" = "on_demand"
 ) {
   await verifyPermission(session, { requireIntelligenceUse: true }, "intelligence:generate_insights");
+  return saveInsights(await getScopedRequisitionIds(session), session.userId, scheduleType, newId("aiins"));
+}
+
+export async function runScheduledInsights(scheduledAt: Date) {
+  const { insightsSchedule } = await getAiPrivacyAndRetentionSettings();
+  if (insightsSchedule === "off" || (insightsSchedule === "weekly" && scheduledAt.getUTCDay() !== 1)) return;
+  // Use the scheduled day, even for delayed deliveries and concurrent retries.
+  const id = `aiins_${insightsSchedule}_${scheduledAt.toISOString().slice(0, 10)}`;
+  return saveInsights(null, null, insightsSchedule, id);
+}
+
+async function saveInsights(
+  scopedReqIds: string[] | null,
+  generatedBy: string | null,
+  scheduleType: "daily" | "weekly" | "on_demand",
+  id: string,
+) {
   const db = await getDb();
-  const scopedReqIds = await getScopedRequisitionIds(session);
 
   const [allReqs, allApps, allMails] = await Promise.all([
-    db.select().from(requisitions),
-    db.select().from(applications).where(isNull(applications.deletedAt)),
-    db.select().from(emailMessages),
+    db.select({
+      id: requisitions.id, title: requisitions.title, status: requisitions.status, reference: requisitions.reference,
+      headcountTarget: requisitions.headcountTarget, headcountFilled: requisitions.headcountFilled,
+    }).from(requisitions),
+    db.select({
+      id: applications.id, requisitionId: applications.requisitionId, intakeType: applications.intakeType,
+      stage: applications.stage, createdAt: applications.createdAt, firstReviewedAt: applications.firstReviewedAt,
+      effectiveTier: applications.effectiveTier, flags: applications.flags, originatingInterestId: applications.originatingInterestId,
+    }).from(applications).where(isNull(applications.deletedAt)),
+    db.select({ applicationId: emailMessages.applicationId, status: emailMessages.status }).from(emailMessages),
   ]);
 
   const reqs = scopedReqIds === null ? allReqs : allReqs.filter((r) => scopedReqIds.includes(r.id));
@@ -834,7 +867,7 @@ export async function generatePlatformInsights(
       : allApps.filter(
           (a) => a.intakeType === "application" && Boolean(a.requisitionId && scopedReqIds.includes(a.requisitionId))
         );
-  const interests = session.allRequisitionsAccess ? allApps.filter((a) => a.intakeType === "interest") : [];
+  const interests = scopedReqIds === null ? allApps.filter((a) => a.intakeType === "interest") : [];
   const appIds = new Set(apps.map((a) => a.id));
   const mails =
     scopedReqIds === null
@@ -855,7 +888,7 @@ export async function generatePlatformInsights(
       title: `${openZero.length} open requisition${openZero.length === 1 ? "" : "s"} with zero applications`,
       explanation: `${openZero.slice(0, 3).map((r) => `${r.title} (${r.reference})`).join(", ")} have received no candidate submissions yet. Review public visibility, compensation range, or sourcing channels.`,
       metric: `${openZero.length} roles`,
-      linkHref: "/admin/jobs",
+      linkHref: "/pro-admin/jobs",
       linkLabel: "Inspect open requisitions",
     });
   }
@@ -874,7 +907,7 @@ export async function generatePlatformInsights(
           ? `${stale7d.length} have waited over 7 days without reviewer action. Prioritise first-pass triage to prevent candidate drop-off.`
           : "All unreviewed candidates were submitted within the past 7 days; assign reviewers to maintain response SLA.",
       metric: `${awaitingFirst.length} pending`,
-      linkHref: "/admin/applications?needsAttention=pending",
+      linkHref: "/pro-admin/applications?needsAttention=pending",
       linkLabel: "Open pending review queue",
     });
   }
@@ -892,7 +925,7 @@ export async function generatePlatformInsights(
       explanation:
         "These submissions have unreadable CVs, missing weighted rubric evidence, scan restrictions, or prompt-injection flags and must be reviewed directly by a human.",
       metric: `${manualAttention.length} flagged`,
-      linkHref: "/admin/applications?needsAttention=manual",
+      linkHref: "/pro-admin/applications?needsAttention=manual",
       linkLabel: "Review flagged candidates",
     });
   }
@@ -909,12 +942,12 @@ export async function generatePlatformInsights(
     title: `Headcount fill at ${totalHeadcountFilled}/${totalHeadcountTarget} across ${reqs.length} requisitions`,
     explanation: `${apps.length} total employment applications (${strongFitCount} Strong Fit, ${hiredCount} Hired). Keep shortlisted candidates progressing cleanly through interview and offer gates.`,
     metric: `${strongFitCount} strong fit`,
-    linkHref: "/admin/reports",
+    linkHref: "/pro-admin/reports",
     linkLabel: "View funnel report",
   });
 
   // 5. POS Interest trend (if in scope)
-  if (session.allRequisitionsAccess) {
+  if (scopedReqIds === null) {
     const converted = apps.filter((a) => Boolean(a.originatingInterestId)).length;
     items.push({
       id: newId("ins"),
@@ -924,7 +957,7 @@ export async function generatePlatformInsights(
       explanation:
         "Proposed POS interest registrations remain segregated from funded roles. Invite high-potential registrants when commercial POS requisitions open.",
       metric: `${interests.length} pool`,
-      linkHref: "/admin/interest",
+      linkHref: "/pro-admin/interest",
       linkLabel: "Open POS Interest Queue",
     });
   }
@@ -940,22 +973,20 @@ export async function generatePlatformInsights(
       explanation:
         "Check the Pipeline & Audit queue to replay failed deliveries or inspect bounced recipient addresses in Communications.",
       metric: `${badMails.length} failures`,
-      linkHref: "/admin/pipeline",
+      linkHref: "/pro-admin/pipeline",
       linkLabel: "Inspect pipeline queue",
     });
   }
 
   const summaryText = `Platform snapshot covering ${reqs.length} scoped requisitions, ${apps.length} employment applications, and ${items.length} actionable operational insights.`;
-  const id = newId("aiins");
-
   await db.insert(aiInsights).values({
     id,
-    generatedBy: session.userId,
+    generatedBy,
     scheduleType,
-    scopeSummary: scopedReqIds === null ? "all_requisitions" : `${scopedReqIds.length}_assigned_requisitions`,
+    scopeSummary: insightScope(scopedReqIds),
     summaryText,
     insightsJson: items,
-  });
+  }).onConflictDoNothing({ target: aiInsights.id });
 
   const [saved] = await db.select().from(aiInsights).where(eq(aiInsights.id, id)).limit(1);
   return saved;
@@ -965,18 +996,13 @@ export async function generatePlatformInsights(
 // Saved AI Reports Library (List, View, Rename, Delete, Re-Run, CSV Export)
 // ---------------------------------------------------------------------------
 
-export async function listSavedReports(session: StaffSession) {
+export async function listSavedReports(_session: StaffSession) {
   const db = await getDb();
-  const showAll = session.role === "admin" || Boolean(session.canViewAllIntelligence);
   const rows = await db
     .select({ report: aiReports, ownerName: users.name })
     .from(aiReports)
     .leftJoin(users, eq(aiReports.userId, users.id))
-    .where(
-      showAll
-        ? isNull(aiReports.deletedAt)
-        : and(eq(aiReports.userId, session.userId), isNull(aiReports.deletedAt))
-    )
+    .where(isNull(aiReports.deletedAt))
     .orderBy(desc(aiReports.updatedAt))
     .limit(100);
 
@@ -986,18 +1012,20 @@ export async function listSavedReports(session: StaffSession) {
   }));
 }
 
-export async function getSavedReportById(reportId: string, session: StaffSession) {
+export async function getSavedReportById(reportId: string, _session: StaffSession) {
   const db = await getDb();
-  const [report] = await db
-    .select()
+  const rows = await db
+    .select({ report: aiReports, ownerName: users.name })
     .from(aiReports)
+    .leftJoin(users, eq(aiReports.userId, users.id))
     .where(and(eq(aiReports.id, reportId), isNull(aiReports.deletedAt)))
     .limit(1);
-  if (!report) throw new DomainError(404, "REPORT_NOT_FOUND", "Saved report not found.");
-  if (report.userId !== session.userId && session.role !== "admin" && !session.canViewAllIntelligence) {
-    throw new AuthError(403, "FORBIDDEN", "You do not have access to this report.");
-  }
-  return report;
+  const row = rows[0];
+  if (!row) throw new DomainError(404, "REPORT_NOT_FOUND", "Saved report not found.");
+  return {
+    ...row.report,
+    ownerName: row.ownerName || "Staff",
+  };
 }
 
 export async function mutateSavedReport(
@@ -1006,6 +1034,9 @@ export async function mutateSavedReport(
   action: { type: "rename"; title: string } | { type: "delete" } | { type: "rerun" }
 ) {
   const existing = await getSavedReportById(reportId, session);
+  if (existing.userId !== session.userId && session.role !== "admin") {
+    throw new AuthError(403, "FORBIDDEN", "Only the report creator or an administrator can modify or delete this shared report.");
+  }
   const db = await getDb();
 
   if (action.type === "rename") {

@@ -208,7 +208,7 @@ export function GlobalSearchBar({
     if (finalQ.length >= 2) persistHistory(finalQ);
     setOpen(false);
     inputRef.current?.blur();
-    router.push(`/admin/search?q=${encodeURIComponent(finalQ)}`);
+    router.push(`/pro-admin/search?q=${encodeURIComponent(finalQ)}`);
   };
 
   const removeHistoryItem = async (e: React.MouseEvent, id?: string) => {

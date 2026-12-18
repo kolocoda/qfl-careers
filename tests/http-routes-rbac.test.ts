@@ -19,13 +19,14 @@ import {
 } from "@/services/intake-service";
 import { processOutboxBatch } from "@/services/worker-service";
 import { buildMinimalPdfBuffer } from "@/lib/pdf-factory";
+import { testKey } from "./passkey-fixture";
 import { SESSION_COOKIE_NAME } from "@/lib/auth";
-import { POST as loginPost } from "@/app/api/v1/admin/auth/login/route";
-import { POST as logoutPost } from "@/app/api/v1/admin/auth/logout/route";
+import { POST as loginPost } from "@/app/api/v1/pro-admin/auth/login/route";
+import { POST as logoutPost } from "@/app/api/v1/pro-admin/auth/logout/route";
 import { GET as publicJobsGet } from "@/app/api/v1/jobs/route";
-import { GET as opsGet, POST as opsPost } from "@/app/api/v1/admin/ops/route";
-import { GET as adminAppsGet } from "@/app/api/v1/admin/applications/route";
-import { GET as appDetailGet, POST as appDetailPost } from "@/app/api/v1/admin/applications/[id]/route";
+import { GET as opsGet, POST as opsPost } from "@/app/api/v1/pro-admin/ops/route";
+import { GET as adminAppsGet } from "@/app/api/v1/pro-admin/applications/route";
+import { GET as appDetailGet, POST as appDetailPost } from "@/app/api/v1/pro-admin/applications/[id]/route";
 import { GET as privacyGet, POST as privacyPost } from "@/app/api/v1/privacy-requests/route";
 
 function extractSessionCookie(res: Response): string {
@@ -80,32 +81,37 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
   it("enforces login cookies, CSRF Sec-Fetch-Site blocking, RBAC 403 on ops sections, and token masking", async () => {
     // 1. Login as Admin & Reviewer
     const adminLoginRes = await loginPost(
-      new NextRequest("http://localhost:3000/api/v1/admin/auth/login", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json", origin: "http://localhost:3000" },
         body: JSON.stringify({ email: "admin@qfl.test", password: "AdminPass2026!" }),
       })
     );
     expect(adminLoginRes.status).toBe(200);
-    const adminCookie = extractSessionCookie(adminLoginRes);
+    expect(adminLoginRes.headers.get("set-cookie")).not.toContain(SESSION_COOKIE_NAME);
+    const adminKey = testKey("usr_http_admin");
+    expect((await adminKey.register(adminLoginRes)).status).toBe(200);
+    const adminCookie = extractSessionCookie(await (await adminKey.assertion())());
 
     const revLoginRes = await loginPost(
-      new NextRequest("http://localhost:3000/api/v1/admin/auth/login", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json", origin: "http://localhost:3000" },
         body: JSON.stringify({ email: "reviewer@qfl.test", password: "ReviewPass2026!" }),
       })
     );
     expect(revLoginRes.status).toBe(200);
-    const revCookie = extractSessionCookie(revLoginRes);
+    const revKey = testKey("usr_http_rev");
+    expect((await revKey.register(revLoginRes)).status).toBe(200);
+    const revCookie = extractSessionCookie(await (await revKey.assertion())());
 
     // 2. Unauthenticated admin request -> 401
-    const unauth = await adminAppsGet(new NextRequest("http://localhost:3000/api/v1/admin/applications"));
+    const unauth = await adminAppsGet(new NextRequest("http://localhost:3000/api/v1/pro-admin/applications"));
     expect(unauth.status).toBe(401);
 
     // 3. Cross-site CSRF mutation blocked (403) via Sec-Fetch-Site: cross-site
     const csrfLogout = await logoutPost(
-      new NextRequest("http://localhost:3000/api/v1/admin/auth/logout", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/auth/logout", {
         method: "POST",
         headers: { cookie: adminCookie, "sec-fetch-site": "cross-site" },
       })
@@ -115,7 +121,7 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
     // 4. Reviewer denied (403) on settings, communications, and pipeline ops endpoints
     for (const sec of ["settings", "communications", "pipeline"]) {
       const r = await opsGet(
-        new NextRequest(`http://localhost:3000/api/v1/admin/ops?section=${sec}`, {
+        new NextRequest(`http://localhost:3000/api/v1/pro-admin/ops?section=${sec}`, {
           headers: { cookie: revCookie },
         })
       );
@@ -208,7 +214,7 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
 
     // Admin detail GET + email preview POST
     const detRes = await appDetailGet(
-      new NextRequest(`http://localhost:3000/api/v1/admin/applications/${app.id}`, {
+      new NextRequest(`http://localhost:3000/api/v1/pro-admin/applications/${app.id}`, {
         headers: { cookie: adminCookie },
       }),
       { params: Promise.resolve({ id: app.id }) }
@@ -218,7 +224,7 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
     expect(detJson.answers[0].answerValue).toContain("telecom operator");
 
     const previewRes = await appDetailPost(
-      new NextRequest(`http://localhost:3000/api/v1/admin/applications/${app.id}`, {
+      new NextRequest(`http://localhost:3000/api/v1/pro-admin/applications/${app.id}`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie: adminCookie, origin: "http://localhost:3000" },
         body: JSON.stringify({
@@ -237,7 +243,7 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
 
     // Request a reference -> communications log MUST redact raw /reference/<token>
     const refRes = await appDetailPost(
-      new NextRequest(`http://localhost:3000/api/v1/admin/applications/${app.id}`, {
+      new NextRequest(`http://localhost:3000/api/v1/pro-admin/applications/${app.id}`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie: adminCookie, origin: "http://localhost:3000" },
         body: JSON.stringify({
@@ -256,7 +262,7 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
     expect(rawRefToken).toBeTruthy();
 
     const commsRes = await opsGet(
-      new NextRequest("http://localhost:3000/api/v1/admin/ops?section=communications", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/ops?section=communications", {
         headers: { cookie: adminCookie },
       })
     );
@@ -267,7 +273,7 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
 
     // 6. System settings validation & primitive persistence
     const setBudgetRes = await opsPost(
-      new NextRequest("http://localhost:3000/api/v1/admin/ops", {
+      new NextRequest("http://localhost:3000/api/v1/pro-admin/ops", {
         method: "POST",
         headers: { "content-type": "application/json", cookie: adminCookie, origin: "http://localhost:3000" },
         body: JSON.stringify({ action: "update_setting", key: "ai_monthly_budget_cents", value: 25000 }),
@@ -297,4 +303,3 @@ describe("HTTP Route Handlers, Auth, CSRF & Token Redaction Integration", () => 
     expect(privGetJson.requiresConfirmation).toBe(true);
   });
 });
-

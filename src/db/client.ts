@@ -52,10 +52,49 @@ function createPgliteRuntime(dataDir?: string): DbRuntime {
   };
 }
 
+export function normalizePostgresConnectionUrl(rawUrl: string): {
+  connectionString: string;
+  isLocalNoSsl: boolean;
+} {
+  try {
+    const parsed = new URL(rawUrl);
+    const sslmode = parsed.searchParams.get("sslmode")?.toLowerCase();
+    const useLibpqCompat = parsed.searchParams.get("uselibpqcompat")?.toLowerCase() === "true";
+    const host = parsed.hostname.toLowerCase();
+    const isLocalNoSsl =
+      sslmode === "disable" ||
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]";
+
+    if (!isLocalNoSsl && !useLibpqCompat) {
+      if (!sslmode || sslmode === "prefer" || sslmode === "require" || sslmode === "verify-ca") {
+        parsed.searchParams.set("sslmode", "verify-full");
+      }
+    }
+
+    return {
+      connectionString: parsed.toString(),
+      isLocalNoSsl,
+    };
+  } catch {
+    const isLocalNoSsl =
+      rawUrl.includes("sslmode=disable") ||
+      rawUrl.includes("localhost") ||
+      rawUrl.includes("127.0.0.1");
+    const connectionString =
+      isLocalNoSsl || rawUrl.includes("uselibpqcompat=true")
+        ? rawUrl
+        : rawUrl.replace(/([?&]sslmode=)(prefer|require|verify-ca)(?=&|$)/i, "$1verify-full");
+    return { connectionString, isLocalNoSsl };
+  }
+}
+
 function createPostgresRuntime(url: string): DbRuntime {
-  const isLocalNoSsl = url.includes("sslmode=disable") || url.includes("localhost") || url.includes("127.0.0.1");
+  const { connectionString, isLocalNoSsl } = normalizePostgresConnectionUrl(url);
   const pool = new Pool({
-    connectionString: url,
+    connectionString,
     max: 5,
     idleTimeoutMillis: 10000,
     connectionTimeoutMillis: 10000,

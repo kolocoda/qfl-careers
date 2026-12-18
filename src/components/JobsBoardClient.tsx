@@ -81,7 +81,7 @@ export function JobsBoardClient({ initialData: data, initialType, appOrigin, off
         ))}
       </div>
       <div className="result-info">
-        <span role="status">{pending ? "Updating…" : `${data.total} ${interest ? "proposed POS" : "open"} ${data.total === 1 ? "role" : "roles"}`}</span>
+        <span role="status">{pending ? "Updating…" : `${data.total} ${interest ? "proposed POS" : "listed"} ${data.total === 1 ? "role" : "roles"}`}</span>
         {active && <button type="button" onClick={() => { setSearch(""); navigate(base); }}><X size={15}/> Reset filters</button>}
       </div>
       <div aria-busy={pending} className="board-results">
@@ -103,7 +103,7 @@ export function JobsBoardClient({ initialData: data, initialType, appOrigin, off
                 </p>
               </div>
               <div className="board-actions">
-                <Link className="text-link" href={href + returnTo}>{interest ? "Register interest" : "View & apply"} <ArrowUpRight size={19}/></Link>
+                <Link className="text-link" href={href + returnTo}>{job.status === "paused" ? "Intake paused" : interest ? "Register interest" : "View & apply"} <ArrowUpRight size={19}/></Link>
                 <ShareRoleButtons url={appOrigin + href} title={job.title}/>
               </div>
             </article>

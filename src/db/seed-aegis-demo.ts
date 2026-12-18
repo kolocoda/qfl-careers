@@ -25,7 +25,7 @@ async function run() {
       severity: "low" as const,
       ip: "198.51.100.42",
       method: "POST",
-      path: "/api/v1/admin/auth/login",
+      path: "/api/v1/pro-admin/auth/login",
       userAgent: "Mozilla/5.0 (Demo Test Client)",
       matchedRule: "invalid_credentials",
       payloadExcerpt: "failures=2 distinct_accounts=1",

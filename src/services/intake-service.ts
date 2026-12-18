@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { getDb, txQuery, withTransaction } from "@/db/client";
 import {
   answers,
+  applicantReapplyBlocks,
   applicants,
   applications,
   auditLog,
@@ -462,8 +463,43 @@ export async function submitApplicationOrInterest(
       }
     }
 
-    // 7. Upsert applicant identity (never mutating prior submitted snapshots — PRD 11.1)
+    // 7. Check active disqualification / reapply blocks (non-destructive; never leaks internal reason)
     const normEmail = normaliseEmail(payload.email);
+    const activeBlocks = await tx
+      .select({
+        id: applicantReapplyBlocks.id,
+        scope: applicantReapplyBlocks.scope,
+        postingId: applicantReapplyBlocks.postingId,
+        requisitionId: applicantReapplyBlocks.requisitionId,
+      })
+      .from(applicantReapplyBlocks)
+      .where(
+        and(
+          eq(applicantReapplyBlocks.emailNormalised, normEmail),
+          isNull(applicantReapplyBlocks.liftedAt)
+        )
+      );
+    const matchedBlock = activeBlocks.find(
+      (b) =>
+        b.scope === "global" ||
+        b.postingId === posting.id ||
+        (b.requisitionId && posting.requisitionId && b.requisitionId === posting.requisitionId)
+    );
+    if (matchedBlock) {
+      await tx.insert(telemetryEvents).values({
+        id: newId("tel"),
+        eventType: "reapply_blocked",
+        postingId: posting.id,
+        metadata: { blockId: matchedBlock.id, scope: matchedBlock.scope },
+      });
+      throw new DomainError(
+        422,
+        "SUBMISSION_NOT_ELIGIBLE",
+        "We are unable to accept a new submission for this posting at this time. Please contact our recruitment team if you believe this is an error."
+      );
+    }
+
+    // 7b. Upsert applicant identity (never mutating prior submitted snapshots — PRD 11.1)
     let applicantId: string;
     const existingApplicant = await tx
       .select({ id: applicants.id })

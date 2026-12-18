@@ -1,14 +1,35 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
+    "src/app/api/schedules/insights/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    },
+    "src/app/api/schedules/retention/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    },
     "src/app/api/schedules/outbox-worker/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    },
+    "src/app/api/schedules/aegis-scan/route.ts": {
       "experimentalTriggers": [{ "type": "schedule/v1beta" }]
     }
   },
   "schedules": {
+    "insights": {
+      "schedule": "0 6 * * *",
+      "function": "api/schedules/insights"
+    },
+    "retention": {
+      "schedule": "*/15 * * * *",
+      "function": "api/schedules/retention"
+    },
     "outbox-worker": {
       "schedule": "*/15 * * * *",
       "function": "api/schedules/outbox-worker"
+    },
+    "aegis-scan": {
+      "schedule": "*/15 * * * *",
+      "function": "api/schedules/aegis-scan"
     }
   }
 }

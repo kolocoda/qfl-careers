@@ -7,6 +7,7 @@ import {
   requisitionAssignments,
   roleProfiles,
   rubricVersions,
+  systemSettings,
   users,
 } from "@/db/schema";
 import { hashPassword, newId } from "@/lib/crypto";
@@ -47,6 +48,8 @@ import {
 } from "@/services/ai-usage-service";
 import {
   generatePlatformInsights,
+  listPlatformInsights,
+  runScheduledInsights,
   listSavedReports,
   mutateSavedReport,
   renderReportSpecAsCsv,
@@ -207,6 +210,27 @@ describe("Universal Search, AI Intelligence, Usage Ledger & Quota Hooks", () => 
     await resetTestDatabase();
   });
 
+  it("respects the summary schedule, deduplicates retries and protects platform-wide results", async () => {
+    const { admin, scopedRecruiter } = await seedUsers();
+    const db = await getDb();
+    const monday = new Date("2026-12-14T06:00:00Z");
+    const tuesday = new Date("2026-12-15T06:00:00Z");
+    const key = "ai_insights_schedule";
+    await db.update(systemSettings).set({ value: "off" }).where(eq(systemSettings.key, key));
+    expect(await runScheduledInsights(monday)).toBeUndefined();
+    await db.update(systemSettings).set({ value: "weekly" }).where(eq(systemSettings.key, key));
+    expect(await runScheduledInsights(tuesday)).toBeUndefined();
+    const first = await runScheduledInsights(monday);
+    expect(first).toMatchObject({ scheduleType: "weekly", generatedBy: null });
+    expect((await runScheduledInsights(monday))?.id).toBe(first?.id);
+    await db.update(systemSettings).set({ value: "daily" }).where(eq(systemSettings.key, key));
+    expect((await runScheduledInsights(tuesday))?.scheduleType).toBe("daily");
+    expect(await listPlatformInsights(admin)).toHaveLength(2);
+    expect(await listPlatformInsights(scopedRecruiter)).toHaveLength(0);
+    const own = await generatePlatformInsights(scopedRecruiter);
+    expect(await listPlatformInsights(scopedRecruiter)).toEqual([own]);
+  });
+
   it("enforces strict RBAC & CV permissions in Universal Search and manages per-user search history", async () => {
     const { admin, scopedRecruiter, reviewerNoCv } = await seedUsers();
     await importCatalogueProfiles({ actorId: admin.userId, actorRole: admin.role });
@@ -359,6 +383,14 @@ describe("Universal Search, AI Intelligence, Usage Ledger & Quota Hooks", () => 
     const csv = renderReportSpecAsCsv(library[0].specJson);
     expect(csv).toContain("Q4 Department Applications");
 
+    // Shared reports: recruiter can see and read admin's generated report to avoid duplication,
+    // but cannot rename or delete another user's shared report.
+    const sharedLibraryForRecruiter = await listSavedReports(scopedRecruiter);
+    expect(sharedLibraryForRecruiter.map((r) => r.id)).toContain(library[0].id);
+    await expect(
+      mutateSavedReport(library[0].id, scopedRecruiter, { type: "delete" })
+    ).rejects.toMatchObject({ status: 403 });
+
     await mutateSavedReport(library[0].id, admin, { type: "rename", title: "Renamed Q4 Report" });
     const afterRename = await listSavedReports(admin);
     expect(afterRename[0].title).toBe("Renamed Q4 Report");
@@ -374,12 +406,12 @@ describe("Universal Search, AI Intelligence, Usage Ledger & Quota Hooks", () => 
   it("tracks append-only usage ledger with point-in-time pricing and enforces quota hooks on config flag", async () => {
     const { admin, scopedRecruiter } = await seedUsers();
 
-    // Seeded Sol & Terra models exist in DB
+    // Seeded Sol, Terra & 6 Luna models exist in DB
     const models = await listAiModels();
-    expect(models.map((m) => m.id)).toEqual(["sol", "terra"]);
+    expect(models.map((m) => m.id)).toEqual(["sol", "terra", "luna"]);
 
     const sol = (await getAiModelById("sol"))!;
-    // Record usage at initial Sol pricing ($0.15/1M in, $0.60/1M out)
+    // Record usage at initial Sol pricing ($2.00/1M in, $10.00/1M out)
     const ev1 = await recordAiUsageEvent({
       userId: scopedRecruiter.userId,
       feature: "chat",
@@ -389,20 +421,20 @@ describe("Universal Search, AI Intelligence, Usage Ledger & Quota Hooks", () => 
       status: "success",
       latencyMs: 420,
     });
-    expect(ev1.inputCostUsd).toBeCloseTo(0.15, 6);
-    expect(ev1.outputCostUsd).toBeCloseTo(0.30, 6);
-    expect(ev1.totalCostUsd).toBeCloseTo(0.45, 6);
+    expect(ev1.inputCostUsd).toBeCloseTo(2.0, 6);
+    expect(ev1.outputCostUsd).toBeCloseTo(5.0, 6);
+    expect(ev1.totalCostUsd).toBeCloseTo(7.0, 6);
 
     // Admin updates Sol price later -> historical usage row MUST NOT change!
     await updateAiModelConfig({
       id: "sol",
-      inputPricePer1mUsd: 1.0,
-      outputPricePer1mUsd: 4.0,
+      inputPricePer1mUsd: 3.5,
+      outputPricePer1mUsd: 14.0,
       actor: admin,
     });
     const db = await getDb();
     const [storedEv1] = await db.select().from(aiUsageEvents).where(eq(aiUsageEvents.id, ev1.id));
-    expect(storedEv1.totalCostUsd).toBeCloseTo(0.45, 6);
+    expect(storedEv1.totalCostUsd).toBeCloseTo(7.0, 6);
 
     // Non-admin denied from editing models or reading org-wide usage dashboard
     await expect(
@@ -413,7 +445,7 @@ describe("Universal Search, AI Intelligence, Usage Ledger & Quota Hooks", () => 
     // Admin dashboard aggregates accurately
     const dash = await getAdminAiUsageDashboard(admin);
     expect(dash.totals.allTimeTokens).toBe(1_500_000);
-    expect(dash.totals.allTimeCostUsd).toBeCloseTo(0.45, 4);
+    expect(dash.totals.allTimeCostUsd).toBeCloseTo(7.0, 4);
 
     // Quota hooks: set monthly token limit = 1,600,000 (1,500,000 used = 93.75% -> 80% warning!)
     await upsertAiUserLimit({

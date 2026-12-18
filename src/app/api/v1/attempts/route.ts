@@ -4,7 +4,7 @@ import { createSubmissionAttempt } from "@/services/intake-service";
 import { getClientIp, handleApiError, jsonOk } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { parseStrictJson } from "@/lib/security/input-guard";
-import { emitSecurityEvent } from "@/services/security-events-service";
+import { emitSecurityEvent, isIpBlocked } from "@/services/security-events-service";
 
 export const runtime = "nodejs";
 
@@ -19,6 +19,12 @@ const bodySchema = z
 export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req);
+    if ((await isIpBlocked(ip)).blocked) {
+      return jsonOk(
+        { error: { code: "IP_BLOCKED", message: "Access temporarily blocked by security policy." } },
+        403
+      );
+    }
     const rl = checkRateLimit(`attempts:${ip}`, 40, 60_000, {
       ip,
       path: req.nextUrl.pathname,

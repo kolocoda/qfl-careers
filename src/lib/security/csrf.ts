@@ -31,15 +31,17 @@ export function verifyCsrfProtection(req: NextRequest): { ok: boolean; reason?: 
     return { ok: true };
   }
 
-  // Bearer token API clients (non-cookie auth) are immune to browser CSRF
-  const authHeader = req.headers.get("authorization") || "";
-  if (authHeader.startsWith("Bearer ")) {
-    return { ok: true };
-  }
-
   const secFetchSite = (req.headers.get("sec-fetch-site") || "").toLowerCase();
   if (secFetchSite === "cross-site") {
     return { ok: false, reason: "cross_site_fetch_metadata" };
+  }
+
+  // Non-cookie Bearer token API clients (e.g., internal workers/webhooks without a session cookie)
+  // are immune to browser CSRF, but never allow a dummy Bearer header to bypass CSRF when a session cookie is present.
+  const authHeader = req.headers.get("authorization") || "";
+  const hasSessionCookie = Boolean(req.cookies.get("qfl_staff_session")?.value);
+  if (authHeader.startsWith("Bearer ") && !hasSessionCookie) {
+    return { ok: true };
   }
 
   const expectedOrigin = getAppOrigin();

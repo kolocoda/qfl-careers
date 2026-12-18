@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Plus, RefreshCw, AlertTriangle, Shield } from "lucide-react";
+import { Search, Plus, RefreshCw, AlertTriangle, Shield, Upload } from "lucide-react";
+import { CataloguePdfUploadModal } from "./CataloguePdfUploadModal";
 
 interface ProfileRow {
   id: string;
@@ -38,6 +39,11 @@ export function CatalogueClient({
   const [classFilter, setClassFilter] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [showUploadModal, setShowUploadModal] = useState(false);
+
+  const availableBatches = Array.from(
+    new Map(profiles.map((p) => [p.batch, p.batchLabel || `Batch 0${p.batch}`])).entries()
+  ).sort((a, b) => a[0] - b[0]);
 
   const filtered = profiles.filter((p) => {
     if (batchFilter && String(p.batch) !== batchFilter) return false;
@@ -57,7 +63,7 @@ export function CatalogueClient({
     setBusyId("import");
     setImportMsg(null);
     try {
-      const res = await fetch("/api/v1/admin/imports", {
+      const res = await fetch("/api/v1/pro-admin/imports", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dryRun }),
@@ -70,7 +76,7 @@ export function CatalogueClient({
           `${dryRun ? "Dry run" : "Import committed"}: ${json.created} created, ${json.updated} updated, ${json.unchanged} unchanged, ${json.conflicts.length} conflicts (0 auto-published).`
         );
         if (!dryRun) {
-          const fresh = await fetch("/api/v1/admin/profiles").then((r) => r.json());
+          const fresh = await fetch("/api/v1/pro-admin/profiles").then((r) => r.json());
           if (fresh.items) setProfiles(fresh.items);
         }
       }
@@ -83,7 +89,7 @@ export function CatalogueClient({
     setBusyId(p.id);
     setImportMsg(null);
     try {
-      const res = await fetch("/api/v1/admin/jobs", {
+      const res = await fetch("/api/v1/pro-admin/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profileId: p.id, headcountTarget: 1 }),
@@ -92,7 +98,7 @@ export function CatalogueClient({
       if (!res.ok) {
         setImportMsg(json?.error?.message || "Could not create draft.");
       } else {
-        router.push("/admin/jobs");
+        router.push("/pro-admin/jobs");
       }
     } finally {
       setBusyId(null);
@@ -102,12 +108,12 @@ export function CatalogueClient({
   const handleResolveConflict = async (profileId: string, strategy: "accept_incoming" | "keep_local") => {
     setBusyId(profileId);
     try {
-      await fetch("/api/v1/admin/profiles", {
+      await fetch("/api/v1/pro-admin/profiles", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profileId, action: "resolve_conflict", strategy }),
       });
-      const fresh = await fetch("/api/v1/admin/profiles").then((r) => r.json());
+      const fresh = await fetch("/api/v1/pro-admin/profiles").then((r) => r.json());
       if (fresh.items) setProfiles(fresh.items);
     } finally {
       setBusyId(null);
@@ -126,6 +132,14 @@ export function CatalogueClient({
 
         {canEdit && (
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setShowUploadModal(true)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 text-xs font-semibold text-white hover:bg-orange-700"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Upload JD PDF
+            </button>
             <button
               type="button"
               disabled={busyId === "import"}
@@ -170,10 +184,10 @@ export function CatalogueClient({
           onChange={(e) => setBatchFilter(e.target.value)}
           className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
         >
-          <option value="">All 7 batches</option>
-          {[1, 2, 3, 4, 5, 6, 7].map((b) => (
+          <option value="">All batches ({availableBatches.length})</option>
+          {availableBatches.map(([b, label]) => (
             <option key={b} value={String(b)}>
-              Batch 0{b}
+              {b >= 8 ? `Batch 0${b} — ${label}` : `Batch 0${b}`}
             </option>
           ))}
         </select>
@@ -285,6 +299,17 @@ export function CatalogueClient({
           </table>
         </div>
       </div>
+
+      {showUploadModal && (
+        <CataloguePdfUploadModal
+          onClose={() => setShowUploadModal(false)}
+          onSaved={async () => {
+            const fresh = await fetch("/api/v1/pro-admin/profiles").then((r) => r.json());
+            if (fresh.items) setProfiles(fresh.items);
+            setImportMsg("New Job Description PDF profile added to the Catalogue.");
+          }}
+        />
+      )}
     </div>
   );
 }

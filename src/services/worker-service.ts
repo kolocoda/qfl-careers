@@ -1,10 +1,13 @@
 import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { after } from "next/server";
 import { getDb, rawQuery, txQuery, withTransaction } from "@/db/client";
 import {
+  aegisSettings,
   answers,
   applications,
   auditLog,
   documents,
+  emailMessages,
   evaluations,
   fraudFlags,
   outbox,
@@ -41,14 +44,15 @@ interface ClaimedJob {
  * Phase 1: Short transaction recovering expired leases and claiming due outbox tasks
  * using FOR UPDATE SKIP LOCKED + conditional optimistic fencing (safe for concurrent Neon workers).
  */
-async function claimDueOutboxJobs(limit: number): Promise<ClaimedJob[]> {
+async function claimDueOutboxJobs(limit: number, emailJobId?: string): Promise<ClaimedJob[]> {
   return withTransaction(async (tx) => {
     const now = new Date();
     // Recover expired leases
     await tx
       .update(outbox)
       .set({ status: "failed", leaseToken: null, leaseUntil: null })
-      .where(and(eq(outbox.status, "leased"), lte(outbox.leaseUntil, now)));
+      .where(and(eq(outbox.status, "leased"), lte(outbox.leaseUntil, now),
+        emailJobId ? eq(outbox.id, emailJobId) : undefined));
 
     const dueRows = await txQuery<{
       id: string;
@@ -64,6 +68,7 @@ async function claimDueOutboxJobs(limit: number): Promise<ClaimedJob[]> {
       sql`SELECT id, operation_key, topic, payload, generation, attempts, max_attempts, started_at
           FROM outbox
           WHERE status IN ('pending', 'failed') AND due_at <= ${now.toISOString()}::timestamptz
+          ${emailJobId ? sql`AND id = ${emailJobId} AND topic = 'send_email'` : sql``}
           ORDER BY due_at ASC
           LIMIT ${limit}
           FOR UPDATE SKIP LOCKED`
@@ -156,6 +161,68 @@ async function markJobFailed(job: ClaimedJob, errorMessage: string): Promise<voi
       })
       .where(and(eq(outbox.id, job.id), eq(outbox.leaseToken, job.leaseToken)));
   });
+
+  // Escalate dead-lettered AEGIS security emails via secondary webhook + AEGIS notification_failure event
+  if (exhausted && job.topic === "send_email" && typeof job.payload.emailMessageId === "string") {
+    try {
+      const db = await getDb();
+      const [msg] = await db
+        .select({
+          id: emailMessages.id,
+          templateName: emailMessages.templateName,
+          incidentId: emailMessages.incidentId,
+          subject: emailMessages.subject,
+        })
+        .from(emailMessages)
+        .where(eq(emailMessages.id, job.payload.emailMessageId))
+        .limit(1);
+
+      if (msg) {
+        await db
+          .update(emailMessages)
+          .set({
+            status: "failed",
+            errorMessage: errorMessage.slice(0, 400),
+            updatedAt: new Date(),
+          })
+          .where(eq(emailMessages.id, msg.id));
+
+        if (msg.templateName.startsWith("aegis_")) {
+          emitSecurityEvent({
+            type: "notification_failure",
+            severity: "high",
+            ip: "127.0.0.1",
+            method: "POST",
+            path: "/internal/email-dispatcher",
+            matchedRule: `dead_letter:${msg.templateName}`,
+            payloadExcerpt: `Security alert ${msg.id} failed after ${job.attempts} attempts: ${errorMessage.slice(0, 140)}`,
+          });
+
+          const [notifSetting] = await db
+            .select()
+            .from(aegisSettings)
+            .where(eq(aegisSettings.key, "aegis_notifications"))
+            .limit(1);
+          const cfg = (notifSetting?.value || {}) as { webhookUrl?: string };
+          const webhookUrl = cfg.webhookUrl?.trim() || process.env.AEGIS_ALERT_WEBHOOK_URL?.trim();
+          if (webhookUrl && isSafePublicHttpsUrl(webhookUrl)) {
+            await fetch(webhookUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                text: `[AEGIS NOTIFICATION FAILURE] Email ${msg.templateName} (${msg.subject}) dead-lettered after ${job.attempts} attempts. Error: ${errorMessage.slice(0, 160)}`,
+                incidentId: msg.incidentId,
+                template: msg.templateName,
+              }),
+              signal: AbortSignal.timeout(4000),
+            }).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // Never crash worker loop during failure escalation
+    }
+  }
 }
 
 async function handleScanDocument(job: ClaimedJob): Promise<void> {
@@ -375,9 +442,22 @@ async function handleEvaluateApplication(job: ClaimedJob): Promise<void> {
   }
   const reqRows = await db.select().from(requisitions).where(eq(requisitions.id, app.requisitionId)).limit(1);
   const req = reqRows[0];
-  if (!req?.activeRubricVersionId) {
+  if (!req) {
+    await markJobComplete(job);
+    return;
+  }
+  if (!req.activeRubricVersionId) {
     // Blocked until hiring team approves a rubric
     await withTransaction(async (tx) => {
+      // Serialize with first approval so either the approval finds a blocked record,
+      // or this worker sees the approval and retries its own leased job.
+      const [current] = await tx.select({ rubric: requisitions.activeRubricVersionId })
+        .from(requisitions).where(eq(requisitions.id, req.id)).for("update");
+      if (current?.rubric) {
+        await tx.update(outbox).set({ status: "pending", leaseToken: null, leaseUntil: null, dueAt: new Date(), attempts: 0 })
+          .where(and(eq(outbox.id, job.id), eq(outbox.leaseToken, job.leaseToken)));
+        return;
+      }
       if (!(await fenceCompleteInTx(tx, job))) return;
       const locked = await txQuery<{ deleted_at: string | null }>(
         tx,
@@ -649,10 +729,24 @@ async function handleVerifyClaims(job: ClaimedJob): Promise<void> {
   });
 }
 
-async function handleSendEmail(job: ClaimedJob): Promise<void> {
+async function handleSendEmail(job: ClaimedJob) {
   const messageId = String(job.payload.emailMessageId || "");
-  await dispatchEmailMessage(messageId);
+  const result = await dispatchEmailMessage(messageId);
+  if (result.status === "failed") throw new Error(result.error || "Email dispatch failed");
   await markJobComplete(job);
+  return result.status;
+}
+
+// Claim just the new invitation. The scheduled worker uses the same lease and retry policy.
+export async function sendQueuedInvitation(jobId: string) {
+  const [job] = await claimDueOutboxJobs(1, jobId);
+  if (!job) return "queued";
+  try {
+    return await handleSendEmail(job);
+  } catch (error) {
+    await markJobFailed(job, error instanceof Error ? error.message : "Invitation dispatch failed");
+    return "retrying";
+  }
 }
 
 async function handlePurgeStorageObject(job: ClaimedJob): Promise<void> {
@@ -711,6 +805,13 @@ export async function processOutboxBatch(limit = 20): Promise<{
         await handlePurgeStorageObject(job);
       } else if (job.topic === "cleanup_abandoned") {
         await handleCleanupAbandoned(job);
+      } else if (job.topic === "aegis_verify_remediation") {
+        const incidentId = String(job.payload.incidentId || "");
+        if (incidentId) {
+          const mod = await import("./aegis-responder-service");
+          await mod.verifyIncidentRemediation(incidentId);
+        }
+        await markJobComplete(job);
       } else {
         await markJobComplete(job);
       }
@@ -755,25 +856,28 @@ export async function replayOutboxJob(
   });
 }
 
+async function drainAfterCommit() {
+  // Scanning a CV can enqueue a second job for scoring.
+  for (let pass = 0; pass < 4; pass++) {
+    const res = await processOutboxBatch(20);
+    if (res.processed === 0) break;
+  }
+}
+
 let localDrainInFlight = false;
 
-/**
- * Non-blocking single-flight background drain for local/dev mode after commit.
- * Disabled when AUTO_RUN_WORKER=false (e.g. deterministic Vitest A11/A16/A17 tests).
- */
 export function scheduleLocalWorkerDrain(): void {
-  if (!isAutoRunWorkerEnabled() || localDrainInFlight) return;
+  if (!isAutoRunWorkerEnabled()) return;
+  if (process.env.VERCEL === "1") {
+    // Bind the work to the request lifetime. A bare timer may be frozen at response time.
+    after(drainAfterCommit);
+    return;
+  }
+  if (localDrainInFlight) return;
   localDrainInFlight = true;
-  setTimeout(async () => {
-    try {
-      for (let pass = 0; pass < 4; pass++) {
-        const res = await processOutboxBatch(20);
-        if (res.processed === 0) break;
-      }
-    } catch {
-      // Errors recorded inside outbox table
-    } finally {
-      localDrainInFlight = false;
-    }
+  setTimeout(() => {
+    void drainAfterCommit().catch(() => {
+      // The scheduled worker retries durable jobs.
+    }).finally(() => { localDrainInFlight = false; });
   }, 25);
 }

@@ -35,7 +35,7 @@ export async function getDefaultEnabledModel(): Promise<AiModelRecord> {
 
 export async function getTitleGenerationModel(): Promise<AiModelRecord | null> {
   const models = await listAiModels({ includeDisabled: false });
-  return models.find((m) => m.isTitleModel) || models.find((m) => m.id === "sol") || models[0] || null;
+  return models.find((m) => m.isTitleModel) || models.find((m) => m.id === "luna") || models[0] || null;
 }
 
 export async function updateAiModelConfig(input: {

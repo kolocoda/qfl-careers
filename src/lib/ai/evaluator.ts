@@ -401,7 +401,8 @@ function findBestSentence(
  * - Score always computed in application code using computeRubricScore().
  */
 export async function runAiEvaluation(input: EvaluationInput): Promise<EvaluationOutput> {
-  const combinedAnswers = input.answers.map((a) => `${a.prompt}\n${a.answerText}`).join("\n\n");
+  // A question may name every skill in the rubric. Only candidate answers are evidence.
+  const combinedAnswers = input.answers.map((a) => a.answerText).join("\n\n");
   const fullRedactedCorpus = [input.redactedCvText, input.shortNote, combinedAnswers]
     .filter(Boolean)
     .join("\n\n");
@@ -447,7 +448,7 @@ export async function runAiEvaluation(input: EvaluationInput): Promise<Evaluatio
       promptInjectionFlag: injection.flagged,
       promptInjectionNote: injection.note,
       modelName: "qfl-evidence-evaluator-v1",
-      promptVersion: "2026-12-15.1",
+      promptVersion: "2026-12-17.1",
       tokensUsed,
       costUsdCents,
     };
@@ -664,7 +665,7 @@ export async function runAiEvaluation(input: EvaluationInput): Promise<Evaluatio
     modelName: process.env.AI_PROVIDER === "openai-compatible" && process.env.AI_API_KEY
       ? process.env.AI_MODEL || "openai-compatible"
       : "qfl-evidence-evaluator-v1",
-    promptVersion: "2026-12-15.1",
+    promptVersion: "2026-12-17.1",
     tokensUsed,
     costUsdCents,
   };

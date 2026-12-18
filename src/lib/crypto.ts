@@ -68,7 +68,10 @@ export function stableRequestHash(payload: unknown): string {
  * Redacts single-use secret tokens (reference links, privacy verification links, POS invite links)
  * from email log previews so staff inspecting communications cannot hijack active tokens.
  */
-export function maskSecretTokensInText(text: string): string {
+export function maskSecretTokensInText(text: string, templateName?: string): string {
+  if (templateName === "admin_mfa_code" || templateName === "aegis_stepup_otp") {
+    return "[REDACTED_CODE]";
+  }
   return text
     .replace(/(\/reference\/)[A-Za-z0-9_-]{12,}/g, "$1[REDACTED_TOKEN]")
     .replace(/([?&](?:verify|invite)=)[A-Za-z0-9_-]{12,}/g, "$1[REDACTED_TOKEN]");

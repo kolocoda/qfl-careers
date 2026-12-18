@@ -9,7 +9,7 @@ This document describes the defence-in-depth controls, **AEGIS (Adaptive Encrypt
 1. **Triage in AEGIS (`/admin/aegis`)**:
    - Inspect live threat telemetry under **Threat Events** (payload excerpts are strictly escaped and non-executable).
    - Verify SHA-256 hash-chain integrity via the **Chain Verified** indicator in the AEGIS header.
-   - Use **Step-Up Authentication** (single-use 6-digit OTP emailed to the admin's registered address, valid 5 minutes, 10-minute elevated window) to unblock IPs, update the never-block allowlist, export forensic CSVs, or revoke compromised staff sessions.
+   - Use **passkey verification** (10-minute elevated window for the current session) to unblock IPs, update the never-block allowlist, export forensic CSVs, or revoke compromised staff sessions.
 2. **Containment**:
    - Active brute-force, honeypot, malware, and flood sources are auto-blocked with escalating temporary durations (loopback & office allowlist IPs are protected from accidental lockout).
    - For a compromised staff account, open **AEGIS → Staff Activity**, inspect their login history and action trail, revoke active sessions, and disable the user in **Settings & Privacy** (revokes all sessions immediately).
@@ -53,7 +53,7 @@ Rotate secrets immediately if any exposure is suspected, and on a 90-day cadence
 
 | Provider | Purpose | Data Sent & Minimisation |
 | --- | --- | --- |
-| **Resend** | Candidate receipts, interview updates, referee links, Admin MFA & Step-Up OTPs | Recipient name, email, and templated message only. Single-use tokens are masked in staff communication previews. |
+| **Resend** | Candidate receipts, interview updates, referee links, staff onboarding, verification codes and account changes | Recipient name, email, and templated message only. Single-use tokens are masked in staff communication previews. |
 | **OpenAI (Sol & Terra)** | Admin Intelligence analyst & optional rubric screening | PII redaction ON by default (`ai_allow_pii_to_openai=false`): only opaque candidate IDs (`Candidate QFL-APP-...`) and aggregates are sent unless an Admin with Step-Up explicitly enables PII sharing. |
 | **Vercel Blob (Optional)** | Private CV PDF storage | Stores only CDR-reconstructed clean PDFs under random UUID + SHA-256 keys (never original filenames). |
 
@@ -69,7 +69,34 @@ Rotate secrets immediately if any exposure is suspected, and on a 90-day cadence
 | **A04 Insecure Design** | PDF-only upload pipeline with isolated child-process sandbox, active-content/hex-obfuscation/encryption/bomb rejection, fail-closed ClamAV, and CDR clean rebuild | `src/lib/documents.ts`, `src/lib/security/pdf-sandbox-worker.mjs`, `src/lib/security/pdf-cdr.ts`, `src/lib/security/av-scanner.ts` |
 | **A05 Security Misconfiguration** | Strict CSP, HSTS, `X-Frame-Options: DENY`, `nosniff`, `Permissions-Policy`, COOP/CORP, strict CORS allowlist, `poweredByHeader: false`, `productionBrowserSourceMaps: false`, non-root `Dockerfile` | `src/middleware.ts`, `next.config.ts`, `Dockerfile` |
 | **A06 Vulnerable Components** | Removed unused `jszip` & `mammoth`; pinned Next.js `15.5.9`; automated `pnpm audit --audit-level=high`, SBOM & Semgrep in CI; AEGIS Dependencies & Runtime Versions tabs | `.github/workflows/security.yml`, `src/services/aegis-service.ts` |
-| **A07 Identification & Auth Failures** | Per-IP & per-account rate limits, progressive delay, 15m lockout, credential-stuffing correlation, min-12 breached-password policy, Admin MFA OTP, 10m session-bound Step-Up OTP, 30m idle + 12h absolute session expiry | `src/app/api/v1/admin/auth/login/route.ts`, `src/services/stepup-service.ts`, `src/lib/security/password-policy.ts` |
+| **A07 Identification & Auth Failures** | Per-IP & per-account rate limits, progressive delay, 15m lockout, credential-stuffing correlation, min-12 breached-password policy, WebAuthn user verification, 10m session-bound passkey elevation, 30m idle + 12h absolute session expiry | `src/app/api/v1/admin/auth/login/route.ts`, `src/app/api/v1/admin/auth/passkey/route.ts`, `src/services/stepup-service.ts`, `src/lib/security/password-policy.ts` |
 | **A08 Software & Data Integrity** | HMAC-verified webhooks, idempotent submissions, immutable append-only hash-chained security & audit ledgers with chain-verification UI | `src/services/security-events-service.ts`, `src/lib/email.ts` |
 | **A09 Security Logging & Monitoring** | Non-blocking `emitSecurityEvent()` queue, rolling-window deduplication, auto-block + allowlist protection, SSE live dashboard, throttled High/Critical alerts, Super-Admin Staff Activity trail, redacting logger | `src/services/security-events-service.ts`, `src/lib/security/logger.ts`, `src/components/admin/AegisDashboardClient.tsx` |
 | **A10 SSRF** | Complete IPv4/IPv6 private/loopback/link-local/metadata SSRF validator on candidate links, webhooks, and Vercel Blob URLs; strict relative `returnTo` allowlist | `src/lib/security/url-safety.ts`, `src/services/worker-service.ts`, `src/lib/storage.ts` |
+
+
+---
+
+## AEGIS Critical-Threat Email Alerts, Auto-Responder & DNS Requirements
+
+### Admin Portal Route & Security Alert Configuration
+- Staff admin portal is hosted exclusively under `/pro-admin` (API under `/api/v1/pro-admin`). Legacy `/admin` paths return `404`.
+- **Environment variables:**
+  - `SECURITY_ALERT_FROM`: dedicated verified sender address (e.g. `AEGIS Security <security-alerts@quantumforgelabs.com>`).
+  - `SECURITY_ALERT_FALLBACK_EMAIL`: fallback recipient if zero active `role='admin'` users exist in Postgres.
+  - `SECURITY_EMAIL_DRY_RUN`: set to `true` in staging/testing to render and log redacted alerts without sending.
+  - `AEGIS_AI_AUTONOMY_DEFAULT`: `off` | `suggest_only` | `auto_low_risk` (default) | `auto_low_and_medium`.
+  - `AEGIS_AI_RESPONDER_KILL_SWITCH`: set to `true` to globally pause all automated containment immediately.
+
+### Required DNS Records for Email Deliverability (SPF, DKIM, DMARC)
+Configure these DNS records on your verified Resend sending domain (`quantumforgelabs.com`):
+1. **SPF (`TXT @`):** `v=spf1 include:amazonses.com ~all` (or the exact Resend-provided SPF value).
+2. **DKIM (`TXT resend._domainkey`):** Add the 2048-bit RSA DKIM public key TXT records provided by Resend Dashboard → Domains.
+3. **DMARC (`TXT _dmarc`):** `v=DMARC1; p=quarantine; rua=mailto:dmarc@quantumforgelabs.com; pct=100; adkim=s; aspf=s` (escalate to `p=reject` once alignment is verified).
+4. **TLS & Headers:** All AEGIS emails are transmitted over HTTPS/TLS to Resend with `Auto-Submitted: auto-generated`, unique `Message-ID`, `X-Priority: 1` (for critical alerts), zero tracking pixels, defanged IPs/URLs, and strict HTML escaping.
+
+### Incident Response Runbook
+1. **T1 Critical Alert received:** Sign in to `/pro-admin/aegis?tab=incidents`, inspect the incident drawer, verify outcome (`attempt_blocked` vs `attempt_may_have_succeeded`), and review playbook fix guidance.
+2. **T2 Auto-Resolved received:** Review the verified remediation actions table. If a legitimate user was affected, click **Undo** (requires Passkey Step-Up) and mark the incident **False Positive**.
+3. **T3 Manual Action Needed received:** Immediate human containment required (e.g. allowlist skip, hourly cap hit, or `suggest_only` approval). Review proposed actions and click **Approve** with Passkey Step-Up or manually block/revoke sessions.
+4. **Possible Personal Data Exposure (`attempt_may_have_succeeded`):** Escalate immediately to the Data Protection Officer to assess **NDPA 2023 72-hour NDPC breach notification** obligations.

@@ -1,7 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { and, desc, eq, gt, gte, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { getDb, rawQuery } from "@/db/client";
 import {
   aegisReports,
@@ -19,6 +19,7 @@ import {
   securityScans,
   serviceHealthChecks,
   sessions,
+  staffPasskeys,
   users,
   type SecurityEventStatus,
 } from "@/db/schema";
@@ -26,7 +27,9 @@ import type { StaffSession } from "@/lib/auth";
 import { newId } from "@/lib/crypto";
 import { escapeCsvCell } from "@/lib/documents";
 import { formatWatDateTime, getAppEnv, getAppOrigin, getDatabaseUrl, getLocalStorageRoot, isEmailTestSinkOnly, isPostgresUrl } from "@/lib/env";
-import { buildMinimalPdfBuffer } from "@/lib/pdf-factory";
+import { periodLabel, reportDates, type ReportPeriod } from "@/lib/aegis-report-period";
+import { renderAegisReport } from "@/lib/aegis-report-pdf";
+import { getReportActivity } from "./aegis-report";
 import { checkAvScannerHealth } from "@/lib/security/av-scanner";
 import {
   refreshIpPolicyCaches,
@@ -364,13 +367,14 @@ export async function evaluateSecurityPosture(): Promise<{
 
   const [adminUsers, avHealth] = await Promise.all([
     db
-      .select({ id: users.id, mfaRequired: users.mfaRequired })
+      .select({ id: users.id, passkeyId: staffPasskeys.id })
       .from(users)
+      .leftJoin(staffPasskeys, eq(staffPasskeys.userId, users.id))
       .where(and(eq(users.role, "admin"), eq(users.isActive, true))),
     checkAvScannerHealth(),
   ]);
 
-  const mfaCount = adminUsers.filter((u) => u.mfaRequired).length;
+  const mfaCount = adminUsers.filter((u) => u.passkeyId).length;
   const allAdminsMfa = adminUsers.length > 0 && mfaCount === adminUsers.length;
   const middlewareExists = fs.existsSync(path.resolve(process.cwd(), "src/middleware.ts"));
   const defaultSecrets =
@@ -408,8 +412,8 @@ export async function evaluateSecurityPosture(): Promise<{
       control: "Admin MFA & Step-Up Authentication",
       status: allAdminsMfa ? "pass" : "warn",
       severity: allAdminsMfa ? "low" : "medium",
-      detail: `${mfaCount}/${adminUsers.length} active Admin accounts enforce login MFA; Step-Up OTP active on elevated operations.`,
-      remediation: "Enable mfa_required=true on all Admin accounts before production launch.",
+      detail: `${mfaCount}/${adminUsers.length} active administrators have registered a passkey. Sensitive operations require recent passkey verification.`,
+      remediation: "Complete passkey setup for every active administrator.",
     },
     {
       id: "av_scanner",
@@ -806,41 +810,22 @@ export async function getAegisOverview() {
 export async function generateAegisPdfReport(
   actor: StaffSession,
   reportType: "on_demand" | "weekly_auto" = "on_demand",
-  ip?: string
-): Promise<{ reportId: string; pdfBuffer: Buffer; filename: string }> {
-  const overview = await getAegisOverview();
-  const runtimes = await getRuntimeVersionsInventory();
-  const db = await getDb();
+  ip?: string,
+  period: ReportPeriod = reportType === "weekly_auto"
+    ? { frequency: "Weekly", ...reportDates("Last week") }
+    : { frequency: "Monthly", ...reportDates("This month") },
+  distribution = "Download only",
+) {
   const now = new Date();
+  const [overview, runtimes, activity] = await Promise.all([
+    getAegisOverview(), getRuntimeVersionsInventory(), getReportActivity(period, now),
+  ]);
+  const db = await getDb();
   const reportId = newId("arep");
-
-  const lines = [
-    "QUANTUM FORGE LABS - AEGIS SECURITY REPORT",
-    `Generated: ${formatWatDateTime(now)} | Type: ${reportType.toUpperCase()}`,
-    `System Status: ${overview.systemStatus.status.toUpperCase()} - ${overview.systemStatus.reason}`,
-    `Security Posture Score: ${overview.summary.postureScore}/100`,
-    `Hash Chain Integrity: ${overview.chainIntegrity.valid ? "VERIFIED" : "ALERT"} (${overview.chainIntegrity.checkedCount} events)`,
-    "------------------------------------------------------------------",
-    "LIVE TELEMETRY SUMMARY",
-    `Active Threats (5m): ${overview.summary.activeThreats5m} | Threats Today: ${overview.summary.threatsToday}`,
-    `Critical/High Vulnerabilities: ${overview.summary.vulnerabilitiesCritical} critical, ${overview.summary.vulnerabilitiesHigh} high`,
-    `Active Blocked IPs: ${overview.counts.blockedIps} | Open Fraud Flags: ${overview.counts.fraudDetections}`,
-    "------------------------------------------------------------------",
-    "SECURITY POSTURE CHECKLIST",
-    ...overview.posture.checks.map(
-      (c) => `[${c.status.toUpperCase()}] ${c.control}: ${c.detail}`
-    ),
-    "------------------------------------------------------------------",
-    "SERVICE HEALTH & RUNTIMES",
-    ...overview.services.map(
-      (s) => `${s.serviceName.toUpperCase()}: ${s.status.toUpperCase()} (${s.latencyMs}ms) - ${s.details}`
-    ),
-    ...runtimes.map((r) => `${r.component}: ${r.detectedVersion} [${r.supportStatus.toUpperCase()}]`),
-  ];
-
-  const pdfBuffer = buildMinimalPdfBuffer(lines.slice(0, 40));
-  const title = `AEGIS Security Report (${formatWatDateTime(now)})`;
-
+  const title = `AEGIS · ${period.frequency} security report · ${periodLabel(period)}`;
+  const pdfBuffer = await renderAegisReport({
+    overview, runtimes, activity, generatedAt: now, period, preparedBy: actor.name, reportId, distribution,
+  });
   await db.insert(aegisReports).values({
     id: reportId,
     reportType,
@@ -851,25 +836,11 @@ export async function generateAegisPdfReport(
       summary: overview.summary,
       counts: overview.counts,
       chainIntegrity: overview.chainIntegrity,
+      period, distribution, events: activity.total, scans: activity.scanTotal, fraud: activity.fraud,
     },
     generatedBy: actor.userId,
-    sentAt: reportType === "weekly_auto" ? now : null,
+    sentAt: null,
   });
-
-  if (reportType === "weekly_auto") {
-    await db
-      .insert(aegisSettings)
-      .values({
-        key: "last_weekly_report_sent_at",
-        value: now.toISOString(),
-        updatedBy: actor.userId,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: aegisSettings.key,
-        set: { value: now.toISOString(), updatedBy: actor.userId, updatedAt: now },
-      });
-  }
 
   await recordChainedAuditLog({
     actorId: actor.userId,
@@ -877,14 +848,15 @@ export async function generateAegisPdfReport(
     action: "aegis:generate_report",
     entityType: "aegis_report",
     entityId: reportId,
-    metadata: { reportType },
+    metadata: { reportType, period, distribution },
     ipAddress: ip ?? null,
   });
 
   return {
     reportId,
     pdfBuffer,
-    filename: `qfl-aegis-security-report-${now.toISOString().slice(0, 10)}.pdf`,
+    generatedAt: now,
+    filename: `qfl-aegis-security-report-${period.from}-to-${period.to}.pdf`,
   };
 }
 
@@ -1047,7 +1019,8 @@ export async function listStaffActivityOverview() {
         lockedUntil: users.lockedUntil,
         createdAt: users.createdAt,
       })
-      .from(users),
+      .from(users)
+      .where(ne(users.role, "system")),
     db
       .select({
         id: sessions.id,

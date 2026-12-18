@@ -4,6 +4,7 @@ import { createPublicPrivacyRequest, verifyPrivacyRequestByToken } from "@/servi
 import { getClientIp, handleApiError, jsonOk } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { parseStrictJson, parseStrictQuery } from "@/lib/security/input-guard";
+import { isIpBlocked } from "@/services/security-events-service";
 
 export const runtime = "nodejs";
 
@@ -68,6 +69,12 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req);
+    if ((await isIpBlocked(ip)).blocked) {
+      return jsonOk(
+        { error: { code: "IP_BLOCKED", message: "Access temporarily blocked by security policy." } },
+        403
+      );
+    }
     const rl = checkRateLimit(`privacy:${ip}`, 10, 60_000, {
       ip,
       path: req.nextUrl.pathname,

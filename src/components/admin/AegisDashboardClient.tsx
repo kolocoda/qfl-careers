@@ -1,13 +1,15 @@
 "use client";
 
+import { staffFetch, downloadStaffExport, verifyStaffPasskey } from "@/lib/passkey-client";
+
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { AegisReportModal } from "./AegisReportModal";
 import {
   Shield,
   ShieldAlert,
   ShieldCheck,
   Cpu,
-  FileText,
   RefreshCw,
   Activity,
   Ban,
@@ -28,7 +30,16 @@ import {
   Trash2,
   Link2,
   Clock,
+  Sparkles,
+  BrainCircuit,
+  Radio,
+  Zap,
+  Bell,
 } from "lucide-react";
+import {
+  AegisIncidentsPanel,
+  AegisNotificationsAndTemplatesPanel,
+} from "./AegisIncidentsAndAlertsPanel";
 
 interface OverviewData {
   checkedAt: string;
@@ -243,6 +254,9 @@ interface StaffTrailDetail {
 
 type AegisTab =
   | "events"
+  | "incidents"
+  | "notifications"
+  | "ai_defense"
   | "blocks"
   | "fraud"
   | "scans"
@@ -250,6 +264,44 @@ type AegisTab =
   | "runtimes"
   | "services"
   | "staff_activity";
+
+interface AiDefenseRow {
+  id: string;
+  eventId: string | null;
+  ip: string;
+  threatType: string;
+  severity: string;
+  modelId: string;
+  providerModelId: string;
+  assessment: string;
+  recommendedAction: string;
+  actionTaken: string;
+  autoExecuted: boolean;
+  confidence: number;
+  reasoning: string;
+  immediateStepsJson: string[];
+  tokensUsed: number;
+  costUsd: number;
+  latencyMs: number;
+  status: string;
+  createdAt: string;
+}
+
+interface AiDefenseState {
+  config: {
+    enabled: boolean;
+    modelId: string;
+    autoBlockConfidenceMin: number;
+  };
+  providerModelId: string;
+  modelDisplayName: string;
+  items: AiDefenseRow[];
+  stats: {
+    totalDecisions: number;
+    autoBlockedCount: number;
+    avgLatencyMs: number;
+  };
+}
 
 function relativeTime(iso: string | null): string {
   if (!iso) return "Never";
@@ -301,13 +353,45 @@ function severityPill(sev: string) {
 function statusPillClasses(status: OverviewData["systemStatus"]["status"]) {
   switch (status) {
     case "Secure":
-      return { pill: "bg-emerald-50 text-emerald-800 border-emerald-200", dot: "bg-emerald-500" };
+      return {
+        pill: "bg-emerald-500/15 text-emerald-300 border-emerald-400/40",
+        lightPill: "bg-emerald-100 text-emerald-900 border-emerald-300",
+        dot: "bg-emerald-400",
+        accentBar: "from-emerald-500 via-teal-400 to-emerald-500",
+        heroBorder: "border-emerald-500/40",
+        emblemBg: "bg-emerald-500/15 border-emerald-400/40 text-emerald-400",
+        cardBg: "border-emerald-300 bg-gradient-to-br from-emerald-50 to-white",
+        cardTitle: "text-emerald-800",
+        cardValue: "text-emerald-900",
+        cardIcon: "bg-emerald-100 text-emerald-700",
+      };
     case "Elevated":
-      return { pill: "bg-amber-50 text-amber-900 border-amber-300", dot: "bg-amber-500" };
-    case "Under Attack":
-      return { pill: "bg-red-50 text-red-900 border-red-300", dot: "bg-red-600 animate-pulse" };
     case "Degraded":
-      return { pill: "bg-orange-50 text-orange-900 border-orange-300", dot: "bg-orange-600" };
+      return {
+        pill: "bg-amber-500/20 text-amber-200 border-amber-400/50",
+        lightPill: "bg-amber-100 text-amber-950 border-amber-300",
+        dot: "bg-amber-400 animate-pulse",
+        accentBar: "from-amber-500 via-yellow-400 to-amber-500",
+        heroBorder: "border-amber-500/50",
+        emblemBg: "bg-amber-500/15 border-amber-400/40 text-amber-400",
+        cardBg: "border-amber-300 bg-gradient-to-br from-amber-50 to-white",
+        cardTitle: "text-amber-800",
+        cardValue: "text-amber-950",
+        cardIcon: "bg-amber-100 text-amber-700",
+      };
+    case "Under Attack":
+      return {
+        pill: "bg-red-500/25 text-red-200 border-red-400/60",
+        lightPill: "bg-red-100 text-red-950 border-red-300",
+        dot: "bg-red-500 animate-ping",
+        accentBar: "from-red-600 via-rose-500 to-red-600",
+        heroBorder: "border-red-500/60",
+        emblemBg: "bg-red-500/20 border-red-400/50 text-red-400",
+        cardBg: "border-red-300 bg-gradient-to-br from-red-50 to-white",
+        cardTitle: "text-red-800",
+        cardValue: "text-red-900",
+        cardIcon: "bg-red-100 text-red-700",
+      };
   }
 }
 
@@ -327,7 +411,21 @@ export function AegisDashboardClient({
   const [overview, setOverview] = useState<OverviewData>(initialOverview);
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>(initialRuntimes);
   const [stepup, setStepup] = useState<StepUpState>(initialStepUp);
-  const [activeTab, setActiveTab] = useState<AegisTab>("events");
+  const [activeTab, setActiveTab] = useState<AegisTab>(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const t = sp.get("tab");
+      if (t === "incidents" || t === "notifications" || t === "blocks" || t === "ai_defense") return t;
+      if (t === "blocked") return "blocks";
+    }
+    return "events";
+  });
+  const [deepLinkIncidentId] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("incident");
+    }
+    return null;
+  });
   const [banner, setBanner] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [pendingLiveCount, setPendingLiveCount] = useState(0);
@@ -335,9 +433,12 @@ export function AegisDashboardClient({
   // Posture drawer
   const [postureOpen, setPostureOpen] = useState(false);
 
+  // Autonomous AI Defense (6 Luna) state
+  const [aiDefense, setAiDefense] = useState<AiDefenseState | null>(null);
+  const [aiAnalyzingId, setAiAnalyzingId] = useState<string | null>(null);
+  const [scanPulseSec, setScanPulseSec] = useState(0);
+
   // Step-Up UI state
-  const [otpInput, setOtpInput] = useState("");
-  const [otpRequestedHint, setOtpRequestedHint] = useState<string | null>(null);
   const [stepupCountdown, setStepupCountdown] = useState(initialStepUp.remainingSeconds);
 
   // Threat Events tab state
@@ -400,7 +501,7 @@ export function AegisDashboardClient({
   useEffect(() => {
     let es: EventSource | null = null;
     try {
-      es = new EventSource("/api/v1/admin/aegis/stream");
+      es = new EventSource("/api/v1/pro-admin/aegis/stream");
       es.addEventListener("event", () => {
         setPendingLiveCount((c) => c + 1);
       });
@@ -416,7 +517,7 @@ export function AegisDashboardClient({
   }, []);
 
   const loadOverview = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/aegis/overview", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/aegis/overview", { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
       setOverview(json.overview);
@@ -439,7 +540,7 @@ export function AegisDashboardClient({
       if (evIp.trim()) sp.set("ip", evIp.trim());
       if (evFrom) sp.set("from", evFrom);
       if (evTo) sp.set("to", evTo);
-      const res = await fetch(`/api/v1/admin/aegis/events?${sp.toString()}`, { cache: "no-store" });
+      const res = await fetch(`/api/v1/pro-admin/aegis/events?${sp.toString()}`, { cache: "no-store" });
       if (res.ok) {
         const json = await res.json();
         setEvents(json.items || []);
@@ -451,7 +552,7 @@ export function AegisDashboardClient({
   }, [evStatus, evType, evSeverity, evIp, evFrom, evTo, evOffset]);
 
   const loadBlocks = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/aegis/blocks", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/aegis/blocks", { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
       setBlocks(json.blockedIps || []);
@@ -460,7 +561,7 @@ export function AegisDashboardClient({
   }, []);
 
   const loadFraud = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/aegis/fraud", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/aegis/fraud", { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
       setFraudItems(json.items || []);
@@ -468,7 +569,7 @@ export function AegisDashboardClient({
   }, []);
 
   const loadScans = useCallback(async () => {
-    const res = await fetch("/api/v1/admin/aegis/scans", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/aegis/scans", { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
       setScans(json.scans || []);
@@ -479,20 +580,96 @@ export function AegisDashboardClient({
 
   const loadStaffActivity = useCallback(async () => {
     if (!canViewStaffActivity) return;
-    const res = await fetch("/api/v1/admin/aegis/staff-activity", { cache: "no-store" });
+    const res = await fetch("/api/v1/pro-admin/aegis/staff-activity", { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
       setStaffRows(json.staff || []);
     }
   }, [canViewStaffActivity]);
 
+  const loadAiDefense = useCallback(async () => {
+    const res = await fetch("/api/v1/pro-admin/aegis/ai-defense", { cache: "no-store" });
+    if (res.ok) {
+      const json = (await res.json()) as AiDefenseState;
+      setAiDefense(json);
+    }
+  }, []);
+
+  // Always-active continuous scanning heartbeat (auto-refreshes overview & AI defense every 30s)
+  useEffect(() => {
+    void loadAiDefense();
+    const tick = setInterval(() => {
+      setScanPulseSec((s) => (s + 1) % 30);
+    }, 1000);
+    const poll = setInterval(() => {
+      void loadOverview();
+      void loadAiDefense();
+    }, 30_000);
+    return () => {
+      clearInterval(tick);
+      clearInterval(poll);
+    };
+  }, [loadOverview, loadAiDefense]);
+
   useEffect(() => {
     if (activeTab === "events") void loadEvents();
+    if (activeTab === "ai_defense") void loadAiDefense();
     if (activeTab === "blocks") void loadBlocks();
     if (activeTab === "fraud") void loadFraud();
     if (activeTab === "scans" || activeTab === "dependencies") void loadScans();
     if (activeTab === "staff_activity") void loadStaffActivity();
-  }, [activeTab, loadEvents, loadBlocks, loadFraud, loadScans, loadStaffActivity]);
+  }, [activeTab, loadEvents, loadAiDefense, loadBlocks, loadFraud, loadScans, loadStaffActivity]);
+
+  const handleToggleAiDefense = async (nextEnabled: boolean) => {
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await staffFetch("/api/v1/pro-admin/aegis/ai-defense", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_config", enabled: nextEnabled }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message || "Failed to update AI Defense setting.");
+      setBanner({
+        tone: "ok",
+        text: nextEnabled
+          ? "AEGIS Autonomous AI Defense (6 Luna) enabled — threats will be assessed and contained automatically."
+          : "AEGIS AI Defense switched to Advisory Only mode.",
+      });
+      await loadAiDefense();
+    } catch (e) {
+      setBanner({ tone: "err", text: e instanceof Error ? e.message : "Could not update AI Defense." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAnalyzeWithLuna = async (eventId: string) => {
+    setAiAnalyzingId(eventId);
+    setBanner(null);
+    try {
+      const res = await staffFetch("/api/v1/pro-admin/aegis/ai-defense", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "analyze_event", eventId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message || "6 Luna analysis failed.");
+      const d = json.decision as AiDefenseRow | undefined;
+      setBanner({
+        tone: "ok",
+        text: d
+          ? `6 Luna (${d.providerModelId}) verdict: ${d.recommendedAction} (${d.confidence}% confidence) → ${d.actionTaken.replace(/_/g, " ")}.`
+          : "6 Luna analysis recorded.",
+      });
+      await Promise.all([loadAiDefense(), loadEvents(), loadOverview()]);
+    } catch (e) {
+      setBanner({ tone: "err", text: e instanceof Error ? e.message : "AI analysis error." });
+    } finally {
+      setAiAnalyzingId(null);
+    }
+  };
 
   const handleRefreshAll = async () => {
     setBusy(true);
@@ -514,7 +691,7 @@ export function AegisDashboardClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/v1/admin/aegis/scans", { method: "POST" });
+      const res = await fetch("/api/v1/pro-admin/aegis/scans", { method: "POST" });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error?.message || "Security scan failed.");
       setBanner({ tone: "ok", text: `Scan complete: ${json.scan?.summary || "Updated."}` });
@@ -530,49 +707,12 @@ export function AegisDashboardClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/v1/admin/auth/stepup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "request" }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error?.message || "Could not send Step-Up OTP.");
-      setOtpRequestedHint(json.deliveryHint || "your registered admin email");
-      setBanner({
-        tone: "ok",
-        text: `Step-Up OTP dispatched to ${json.deliveryHint || "your admin email"} (valid 5 min).`,
-      });
+      await verifyStaffPasskey("stepup");
+      const status = await fetch("/api/v1/pro-admin/auth/stepup", { cache: "no-store" });
+      if (status.ok) setStepup(await status.json());
+      setBanner({ tone: "ok", text: "Passkey verified for this session." });
     } catch (e) {
-      setBanner({ tone: "err", text: e instanceof Error ? e.message : "OTP request failed." });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyStepUp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!/^\d{6}$/.test(otpInput.trim())) return;
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await fetch("/api/v1/admin/auth/stepup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "verify", code: otpInput.trim() }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error?.message || "Invalid Step-Up OTP.");
-      setOtpInput("");
-      setOtpRequestedHint(null);
-      setStepup({
-        elevated: true,
-        elevatedUntil: json.elevatedUntil,
-        remainingSeconds: json.remainingSeconds || 600,
-        pendingChallengeExpiresAt: null,
-      });
-      setBanner({ tone: "ok", text: "Step-Up Authentication verified. Elevated session active for 10 minutes." });
-    } catch (e) {
-      setBanner({ tone: "err", text: e instanceof Error ? e.message : "Step-Up verification failed." });
+      setBanner({ tone: "err", text: e instanceof Error ? e.message : "Verification failed." });
     } finally {
       setBusy(false);
     }
@@ -582,7 +722,7 @@ export function AegisDashboardClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/v1/admin/aegis/events", {
+      const res = await fetch("/api/v1/pro-admin/aegis/events", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ eventIds: ids, status, ...(notes !== undefined ? { notes } : {}) }),
@@ -603,7 +743,7 @@ export function AegisDashboardClient({
   };
 
   const openEventDetail = async (id: string) => {
-    const res = await fetch(`/api/v1/admin/aegis/events/${id}`, { cache: "no-store" });
+    const res = await fetch(`/api/v1/pro-admin/aegis/events/${id}`, { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
       setEventDrawer(json);
@@ -615,7 +755,7 @@ export function AegisDashboardClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/v1/admin/aegis/blocks", {
+      const res = await staffFetch("/api/v1/pro-admin/aegis/blocks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -635,7 +775,7 @@ export function AegisDashboardClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/v1/admin/aegis/fraud", {
+      const res = await fetch("/api/v1/pro-admin/aegis/fraud", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ flagId, status }),
@@ -654,7 +794,7 @@ export function AegisDashboardClient({
   const openStaffTrail = async (userId: string, actionQuery = "") => {
     const sp = new URLSearchParams({ userId });
     if (actionQuery.trim()) sp.set("actionQuery", actionQuery.trim());
-    const res = await fetch(`/api/v1/admin/aegis/staff-activity?${sp.toString()}`, { cache: "no-store" });
+    const res = await fetch(`/api/v1/pro-admin/aegis/staff-activity?${sp.toString()}`, { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
       setStaffDrawer(json);
@@ -665,7 +805,7 @@ export function AegisDashboardClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/v1/admin/aegis/staff-activity", {
+      const res = await staffFetch("/api/v1/pro-admin/aegis/staff-activity", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "revoke_session", sessionId, targetUserId }),
@@ -684,109 +824,136 @@ export function AegisDashboardClient({
   const statusStyle = statusPillClasses(overview.systemStatus.status);
 
   return (
-    <div className="space-y-5">
-      {/* A. AEGIS HEADER CARD */}
-      <section className="rounded-md border border-slate-200 bg-white p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="flex items-start gap-4">
-            <div className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-[#111416] text-white">
-              <Cpu className="h-6 w-6 text-[#ff651f]" aria-hidden="true" />
-              <span
-                className={`absolute -bottom-1 -right-1 h-3.5 w-3.5 rounded-full border-2 border-white ${statusStyle.dot}`}
-                aria-hidden="true"
-              />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="!mb-0 !text-2xl font-semibold tracking-tight text-slate-900">AEGIS</h1>
-                <span className="text-xs text-slate-500">
-                  · Adaptive Encryption Guardian Intelligence System
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-0.5 text-xs font-semibold ${statusStyle.pill}`}
-                >
-                  {overview.systemStatus.status === "Secure" ? (
-                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  {overview.systemStatus.status}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
-                    overview.chainIntegrity.valid
-                      ? "border-slate-200 bg-slate-50 text-slate-700"
-                      : "border-red-300 bg-red-50 text-red-900"
-                  }`}
-                  title={
-                    overview.chainIntegrity.valid
-                      ? `SHA-256 hash chain verified across ${overview.chainIntegrity.checkedCount} event(s)`
-                      : overview.chainIntegrity.reason || "Chain integrity violation"
-                  }
-                >
-                  <Link2 className="h-3 w-3" aria-hidden="true" />
-                  {overview.chainIntegrity.valid
-                    ? `Chain Verified (${overview.chainIntegrity.checkedCount})`
-                    : "Chain Tamper Alert"}
+    <div className="space-y-6">
+      {/* A. AEGIS COMMAND HERO (Semantic Color-Coded: Green = Secure, Amber = Warning, Red = Under Attack) */}
+      <section
+        className={`relative overflow-hidden rounded-2xl border ${statusStyle.heroBorder} bg-[#0b1117] text-white shadow-lg`}
+      >
+        {/* Animated Semantic Accent Bar */}
+        <div className={`h-1.5 w-full bg-gradient-to-r ${statusStyle.accentBar}`} aria-hidden="true" />
+
+        <div className="p-6 space-y-5">
+          <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-5">
+            <div className="flex items-start gap-4">
+              <div
+                className={`relative flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border ${statusStyle.emblemBg}`}
+              >
+                <Cpu className="h-7 w-7" aria-hidden="true" />
+                <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center">
+                  <span
+                    className={`absolute inline-flex h-full w-full rounded-full opacity-75 ${statusStyle.dot}`}
+                  />
+                  <span
+                    className={`relative inline-flex h-2.5 w-2.5 rounded-full border border-[#0b1117] ${
+                      overview.systemStatus.status === "Secure"
+                        ? "bg-emerald-400"
+                        : overview.systemStatus.status === "Under Attack"
+                          ? "bg-red-500"
+                          : "bg-amber-400"
+                    }`}
+                  />
                 </span>
               </div>
 
-              <p className="mt-1.5 text-sm font-medium text-slate-700">
-                {overview.systemStatus.headline}
-              </p>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="!mb-0 !text-2xl font-extrabold tracking-tight text-white">AEGIS</h1>
+                  <span className="text-xs font-medium text-slate-400">
+                    Adaptive Encryption Guardian Intelligence System
+                  </span>
 
-              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 font-mono">
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="h-3 w-3" aria-hidden="true" />
-                  Last checked: {overview.checkedAtWat}
-                </span>
-                <span>
-                  Last auto security report sent:{" "}
-                  {overview.lastWeeklyReportSentWat
-                    ? `${overview.lastWeeklyReportSentWat} (${relativeTime(overview.lastWeeklyReportSentAt)})`
-                    : "Not yet sent"}
-                </span>
-                <Link href="/admin/pipeline" className="text-orange-700 hover:underline font-sans font-medium">
-                  Business Audit Trail (Pipeline &amp; Audit) →
-                </Link>
+                  {/* Semantic Status Badge */}
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs font-bold ${statusStyle.pill}`}
+                  >
+                    {overview.systemStatus.status === "Secure" ? (
+                      <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {overview.systemStatus.status}
+                  </span>
+
+                  {/* Always-Active Live Scanning Badge */}
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                    <Radio className="h-3 w-3 animate-pulse" aria-hidden="true" />
+                    Live Scanning · Active ({30 - scanPulseSec}s)
+                  </span>
+
+                  {/* Tamper-Evident Chain Badge */}
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                      overview.chainIntegrity.valid
+                        ? "border-white/15 bg-white/5 text-slate-300"
+                        : "border-red-400/60 bg-red-500/20 text-red-200"
+                    }`}
+                    title={
+                      overview.chainIntegrity.valid
+                        ? `SHA-256 hash chain verified across ${overview.chainIntegrity.checkedCount} event(s)`
+                        : overview.chainIntegrity.reason || "Chain integrity violation"
+                    }
+                  >
+                    <Link2 className="h-3 w-3" aria-hidden="true" />
+                    {overview.chainIntegrity.valid
+                      ? `Chain Verified (${overview.chainIntegrity.checkedCount})`
+                      : "Chain Tamper Alert"}
+                  </span>
+                </div>
+
+                <p className="mt-2 text-sm font-medium text-slate-200">
+                  {overview.systemStatus.headline}
+                </p>
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-400 font-mono">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                    Last checked: {overview.checkedAtWat}
+                  </span>
+                  <span>
+                    Last auto report:{" "}
+                    {overview.lastWeeklyReportSentWat
+                      ? `${overview.lastWeeklyReportSentWat} (${relativeTime(overview.lastWeeklyReportSentAt)})`
+                      : "No delivery recorded"}
+                  </span>
+                  <Link
+                    href="/pro-admin/pipeline"
+                    className="text-[#ff8c52] hover:text-orange-300 hover:underline font-sans font-semibold"
+                  >
+                    Business Audit Trail (Pipeline &amp; Audit) →
+                  </Link>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPostureOpen(true)}
-              className="min-h-[38px] inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-            >
-              <Shield className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-              Security Posture ({overview.summary.postureScore}%)
-            </button>
-            <a
-              href="/api/v1/admin/aegis/reports?download=pdf"
-              className="min-h-[38px] inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-            >
-              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-              Generate Report
-            </a>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleRefreshAll()}
-              className="min-h-[38px] inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} aria-hidden="true" />
-              Refresh
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleRunScan()}
-              className="min-h-[38px] inline-flex items-center gap-1.5 rounded bg-orange-600 px-3.5 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
-            >
-              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-              Run Scan
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPostureOpen(true)}
+                className="min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/20 bg-white/10 px-3.5 text-xs font-semibold text-white hover:bg-white/15 transition-colors"
+              >
+                <Shield className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                Posture ({overview.summary.postureScore}%)
+              </button>
+              <AegisReportModal canManage={canManage} />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRefreshAll()}
+                className="min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/20 bg-white/10 px-3.5 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} aria-hidden="true" />
+                Refresh
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRunScan()}
+                className="min-h-[38px] inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#ff651f] px-4 text-xs font-bold text-black hover:bg-orange-400 disabled:opacity-50 transition-colors"
+              >
+                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                Run Deep Scan
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -794,7 +961,7 @@ export function AegisDashboardClient({
       {pendingLiveCount > 0 && (
         <div
           role="status"
-          className="flex items-center justify-between rounded border border-orange-300 bg-orange-50 px-4 py-2.5 text-xs font-medium text-orange-950"
+          className="flex items-center justify-between rounded-xl border border-orange-300 bg-orange-50 px-4 py-2.5 text-xs font-medium text-orange-950"
         >
           <span>
             {pendingLiveCount} new live security event{pendingLiveCount === 1 ? "" : "s"} received in real time.
@@ -802,7 +969,7 @@ export function AegisDashboardClient({
           <button
             type="button"
             onClick={() => void handleRefreshAll()}
-            className="rounded bg-orange-600 px-2.5 py-1 text-xs font-semibold text-white"
+            className="rounded-lg bg-orange-600 px-3 py-1 text-xs font-semibold text-white hover:bg-orange-700"
           >
             Load updates
           </button>
@@ -812,7 +979,7 @@ export function AegisDashboardClient({
       {banner && (
         <div
           role={banner.tone === "err" ? "alert" : "status"}
-          className={`flex items-center justify-between rounded border px-4 py-3 text-xs font-medium ${
+          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-xs font-medium ${
             banner.tone === "ok"
               ? "border-emerald-200 bg-emerald-50 text-emerald-900"
               : "border-red-200 bg-red-50 text-red-900"
@@ -825,21 +992,39 @@ export function AegisDashboardClient({
         </div>
       )}
 
-      {/* B. FOUR LIVE SUMMARY CARDS */}
-      <div className="metrics grid sm:grid-cols-2 lg:grid-cols-4">
+      {/* B. FOUR LIVE SUMMARY CARDS (Semantic Color Coding) */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <button
           type="button"
           onClick={() => {
             setEvStatus("active");
             setActiveTab("events");
           }}
-          className="bg-white p-5 text-left transition-all hover:bg-slate-50/70"
+          className={`rounded-xl border p-5 text-left shadow-2xs transition-all hover:shadow-sm ${
+            overview.summary.activeThreats5m > 0
+              ? "border-red-300 bg-gradient-to-br from-red-50 to-white"
+              : "border-slate-200 bg-white hover:bg-slate-50/80"
+          }`}
         >
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-semibold uppercase tracking-wider font-mono">Active Threats</span>
-            <ShieldAlert className="h-4 w-4 text-slate-500" aria-hidden="true" />
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Active Threats
+            </span>
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                overview.summary.activeThreats5m > 0
+                  ? "bg-red-100 text-red-700"
+                  : "bg-emerald-50 text-emerald-700"
+              }`}
+            >
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-3 text-3xl font-semibold tabular-nums text-slate-900">
+          <p
+            className={`mt-3 text-3xl font-extrabold tabular-nums ${
+              overview.summary.activeThreats5m > 0 ? "text-red-700" : "text-slate-900"
+            }`}
+          >
             {overview.summary.activeThreats5m}
           </p>
           <p className="mt-1 text-xs text-slate-500">Last 5 minutes · click to inspect</p>
@@ -851,59 +1036,163 @@ export function AegisDashboardClient({
             setEvStatus("all");
             setActiveTab("events");
           }}
-          className="bg-white p-5 text-left transition-all hover:bg-slate-50/70"
+          className="rounded-xl border border-slate-200 bg-white p-5 text-left shadow-2xs transition-all hover:bg-slate-50/80 hover:shadow-sm"
         >
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-semibold uppercase tracking-wider font-mono">Threats Today</span>
-            <Activity className="h-4 w-4 text-orange-600" aria-hidden="true" />
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Threats Today
+            </span>
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-50 text-orange-600">
+              <Activity className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-3 text-3xl font-semibold tabular-nums text-slate-900">
+          <p className="mt-3 text-3xl font-extrabold tabular-nums text-slate-900">
             {overview.summary.threatsToday}
           </p>
-          <p className="mt-1 text-xs text-slate-500">All severities — click to view</p>
+          <p className="mt-1 text-xs text-slate-500">All severities · click to view</p>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab("scans")}
-          className="bg-white p-5 text-left transition-all hover:bg-slate-50/70"
+          className={`rounded-xl border p-5 text-left shadow-2xs transition-all hover:shadow-sm ${
+            overview.summary.vulnerabilitiesCritical > 0
+              ? "border-red-300 bg-gradient-to-br from-red-50 to-white"
+              : overview.summary.vulnerabilitiesTotal > 0
+                ? "border-amber-300 bg-gradient-to-br from-amber-50 to-white"
+                : "border-slate-200 bg-white hover:bg-slate-50/80"
+          }`}
         >
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-semibold uppercase tracking-wider font-mono">Vulnerabilities</span>
-            <AlertTriangle className="h-4 w-4 text-amber-600" aria-hidden="true" />
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Vulnerabilities
+            </span>
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                overview.summary.vulnerabilitiesCritical > 0
+                  ? "bg-red-100 text-red-700"
+                  : overview.summary.vulnerabilitiesTotal > 0
+                    ? "bg-amber-100 text-amber-700"
+                    : "bg-emerald-50 text-emerald-700"
+              }`}
+            >
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            </span>
           </div>
-          <p className="mt-3 text-3xl font-semibold tabular-nums text-slate-900">
+          <p className="mt-3 text-3xl font-extrabold tabular-nums text-slate-900">
             {overview.summary.vulnerabilitiesTotal}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            {overview.summary.vulnerabilitiesCritical} critical, {overview.summary.vulnerabilitiesHigh} high — click to view
+            {overview.summary.vulnerabilitiesCritical} critical, {overview.summary.vulnerabilitiesHigh} high
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab("services")}
-          className="bg-white p-5 text-left transition-all hover:bg-slate-50/70"
+          className={`rounded-xl border p-5 text-left shadow-2xs transition-all hover:shadow-sm ${statusStyle.cardBg}`}
         >
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-semibold uppercase tracking-wider font-mono">System Status</span>
-            <ShieldCheck className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+          <div className="flex items-center justify-between">
+            <span className={`font-mono text-[11px] font-bold uppercase tracking-wider ${statusStyle.cardTitle}`}>
+              System Status
+            </span>
+            <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${statusStyle.cardIcon}`}>
+              {overview.systemStatus.status === "Secure" ? (
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+              )}
+            </span>
           </div>
-          <p className="mt-3 text-2xl font-semibold text-slate-900">{overview.systemStatus.status}</p>
-          <p className="mt-1 text-xs text-slate-500 line-clamp-2">{overview.systemStatus.reason}</p>
+          <p className={`mt-3 text-2xl font-extrabold ${statusStyle.cardValue}`}>
+            {overview.systemStatus.status}
+          </p>
+          <p className="mt-1 text-xs text-slate-600 line-clamp-2">{overview.systemStatus.reason}</p>
         </button>
       </div>
 
-      {/* C. MONITORING COVERAGE STRIP */}
-      <section className="rounded-md border border-slate-200 bg-white p-4 space-y-2.5">
+      {/* C. AUTONOMOUS AI DEFENSE BANNER (6 Luna · gpt-6-luna) */}
+      <section className="rounded-xl border border-slate-200 bg-gradient-to-r from-[#0b1117] via-[#131b24] to-[#0b1117] p-4 text-white shadow-2xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#ff651f]/20 border border-[#ff651f]/40 text-[#ff8c52]">
+              <BrainCircuit className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="!text-sm font-bold text-white">
+                  AEGIS Autonomous AI Defense
+                </h2>
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#ff651f]/20 border border-[#ff651f]/40 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#ff8c52]">
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  {aiDefense?.modelDisplayName || "6 Luna"} · {aiDefense?.providerModelId || "gpt-6-luna"}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                    aiDefense?.config.enabled !== false
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
+                      : "bg-amber-500/20 text-amber-200 border border-amber-400/40"
+                  }`}
+                >
+                  <Zap className="h-3 w-3" aria-hidden="true" />
+                  {aiDefense?.config.enabled !== false ? "Auto-Response Active" : "Advisory Only"}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-300">
+                When suspicious threats occur, <strong className="text-white">6 Luna</strong> reasons over payload telemetry in real time and executes immediate containment (respecting your IP Allowlist) at ≥{aiDefense?.config.autoBlockConfidenceMin ?? 80}% confidence.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="hidden sm:flex items-center gap-4 rounded-lg border border-white/10 bg-white/5 px-3.5 py-1.5 text-xs">
+              <div>
+                <span className="font-mono font-bold text-white">{aiDefense?.stats.totalDecisions ?? 0}</span>{" "}
+                <span className="text-slate-400">decisions</span>
+              </div>
+              <div>
+                <span className="font-mono font-bold text-emerald-300">{aiDefense?.stats.autoBlockedCount ?? 0}</span>{" "}
+                <span className="text-slate-400">auto-contained</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("ai_defense")}
+              className="min-h-[34px] rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20"
+            >
+              View AI Decisions
+            </button>
+            {canManage && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleToggleAiDefense(!(aiDefense?.config.enabled !== false))}
+                className={`min-h-[34px] rounded-lg px-3 text-xs font-bold transition-colors ${
+                  aiDefense?.config.enabled !== false
+                    ? "border border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                    : "bg-emerald-500 text-black hover:bg-emerald-400"
+                }`}
+              >
+                {aiDefense?.config.enabled !== false ? "Switch to Advisory" : "Enable Auto-Defense"}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* D. MONITORING COVERAGE STRIP */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-slate-700" aria-hidden="true" />
-            <h2 className="!text-sm font-semibold text-slate-900">AEGIS Monitoring Coverage</h2>
-            <span className="text-xs text-slate-500">(Active in real time on API requests)</span>
+            <Shield className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            <h2 className="!text-sm font-bold text-slate-900">Real-Time Monitoring Coverage</h2>
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-800">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Always Active
+            </span>
           </div>
           <span className="font-mono text-[11px] text-slate-500">
-            Hover chips for 24h trigger counts
+            Hover chips for 24h trigger counts · 10 active detectors
           </span>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -911,12 +1200,12 @@ export function AegisDashboardClient({
             <span
               key={det.key}
               title={`${det.label} — Status: ${det.status.toUpperCase()} | 24h hits: ${det.count24h} | Last triggered: ${det.lastTriggeredAt ? formatWat(det.lastTriggeredAt) : "None in 24h"}`}
-              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                 det.status === "error"
                   ? "border-red-300 bg-red-50 text-red-900"
                   : det.count24h > 0
-                    ? "border-orange-200 bg-orange-50/70 text-slate-900"
-                    : "border-slate-200 bg-slate-50 text-slate-700"
+                    ? "border-amber-300 bg-amber-50 text-amber-950"
+                    : "border-emerald-200/80 bg-emerald-50/40 text-slate-800"
               }`}
             >
               <span
@@ -924,14 +1213,14 @@ export function AegisDashboardClient({
                   det.status === "error"
                     ? "bg-red-600"
                     : det.count24h > 0
-                      ? "bg-[#ff651f]"
+                      ? "bg-amber-500"
                       : "bg-emerald-500"
                 }`}
                 aria-hidden="true"
               />
               <span>{det.label}</span>
               {det.count24h > 0 && (
-                <span className="rounded bg-white px-1 font-mono text-[10px] font-bold text-slate-800">
+                <span className="rounded bg-white px-1.5 font-mono text-[10px] font-bold text-amber-900">
                   {det.count24h}
                 </span>
               )}
@@ -940,8 +1229,8 @@ export function AegisDashboardClient({
         </div>
       </section>
 
-      {/* D. STEP-UP AUTHENTICATION PANEL */}
-      <section className="rounded-md border border-slate-200 bg-white p-4">
+      {/* E. STEP-UP AUTHENTICATION PANEL */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
@@ -953,7 +1242,7 @@ export function AegisDashboardClient({
             <p className="text-xs text-slate-600">
               {stepup.elevated
                 ? `Elevated session active — expires in ${Math.floor(stepupCountdown / 60)}m ${stepupCountdown % 60}s. Unblocking IPs, exports, role edits, and session revocations unlocked.`
-                : "OTP sent to your registered admin email, valid 5 min. Required to unblock IPs, edit allowlists, export events/data, or revoke sessions."}
+                : "Verify your passkey to unblock IPs, edit allowlists, export data or revoke sessions for the next 10 minutes."}
             </p>
           </div>
 
@@ -972,42 +1261,26 @@ export function AegisDashboardClient({
                   className="min-h-[36px] inline-flex items-center gap-1.5 rounded border border-amber-400 bg-amber-50 px-3 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
                 >
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  Request Step-Up OTP
+                  Verify passkey
                 </button>
-                <form onSubmit={handleVerifyStepUp} className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    aria-label="Enter 6-digit Step-Up OTP"
-                    placeholder={otpRequestedHint ? "6-digit OTP" : "Enter OTP"}
-                    value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    className="h-9 w-28 rounded border border-slate-300 px-2.5 font-mono text-xs tracking-widest"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || otpInput.length !== 6}
-                    className="h-9 rounded bg-[#111416] px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
-                  >
-                    Verify
-                  </button>
-                </form>
               </>
             )}
           </div>
         </div>
       </section>
 
-      {/* E. TABBED OPERATIONAL PANEL */}
-      <section className="rounded-md border border-slate-200 bg-white overflow-hidden">
+      {/* F. TABBED OPERATIONAL PANEL */}
+      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
         <div
-          className="attention-tabs flex items-center overflow-x-auto px-4 pt-2"
+          className="flex items-center overflow-x-auto border-b border-slate-200 bg-slate-50/70 px-3"
           role="tablist"
           aria-label="AEGIS security sections"
         >
           {[
             { key: "events" as const, label: "Threat Events", icon: ShieldAlert, count: overview.counts.activeEvents },
+            { key: "incidents" as const, label: "Incidents & Responder", icon: ShieldCheck, count: null },
+            { key: "notifications" as const, label: "Alerts & Templates", icon: Bell, count: null },
+            { key: "ai_defense" as const, label: "AI Defense (6 Luna)", icon: BrainCircuit, count: aiDefense?.stats.totalDecisions ?? null },
             { key: "blocks" as const, label: "Blocked IPs", icon: Ban, count: overview.counts.blockedIps },
             { key: "fraud" as const, label: "Fraud Detections", icon: AlertTriangle, count: overview.counts.fraudDetections },
             { key: "scans" as const, label: "Scan Reports", icon: Search, count: null },
@@ -1028,12 +1301,25 @@ export function AegisDashboardClient({
                 aria-selected={active}
                 aria-pressed={active}
                 onClick={() => setActiveTab(tab.key)}
-                className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap"
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-3 text-xs font-semibold transition-colors ${
+                  active
+                    ? "border-[#ff651f] bg-white text-slate-950"
+                    : "border-transparent text-slate-600 hover:text-slate-900"
+                }`}
               >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon
+                  className={`h-3.5 w-3.5 ${active ? "text-[#ff651f]" : "text-slate-400"}`}
+                  aria-hidden="true"
+                />
                 <span>{tab.label}</span>
                 {tab.count !== null && tab.count > 0 && (
-                  <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums">
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                      active
+                        ? "bg-orange-100 text-orange-900"
+                        : "bg-slate-200 text-slate-700"
+                    }`}
+                  >
                     {tab.count}
                   </span>
                 )}
@@ -1143,9 +1429,13 @@ export function AegisDashboardClient({
               />
 
               <a
-                href={`/api/v1/admin/aegis/events?format=csv&status=${encodeURIComponent(evStatus)}`}
+                href={`/api/v1/pro-admin/aegis/events?format=csv&status=${encodeURIComponent(evStatus)}`}
+                onClick={e => {
+                  e.preventDefault();
+                  void downloadStaffExport(e.currentTarget.href).catch(err => setBanner({ tone: "err", text: err.message }));
+                }}
                 className="ml-auto inline-flex h-9 items-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
-                title="Requires active Step-Up OTP session"
+                title="Requires recent passkey verification"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 Export CSV (Step-Up)
@@ -1291,6 +1581,19 @@ export function AegisDashboardClient({
                         </td>
                         <td className="px-3 py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {canManage && (
+                              <button
+                                type="button"
+                                disabled={aiAnalyzingId === ev.id}
+                                onClick={() => void handleAnalyzeWithLuna(ev.id)}
+                                className="rounded border border-orange-200 bg-orange-50/70 p-1.5 text-orange-700 hover:bg-orange-100 disabled:opacity-50"
+                                title="Analyze & respond with 6 Luna (gpt-6-luna)"
+                              >
+                                <Sparkles
+                                  className={`h-3.5 w-3.5 ${aiAnalyzingId === ev.id ? "animate-spin" : ""}`}
+                                />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => void openEventDetail(ev.id)}
@@ -1573,7 +1876,7 @@ export function AegisDashboardClient({
                       </td>
                       <td className="px-3 py-2.5">
                         {f.applicationId ? (
-                          <Link href={`/admin/applications/${f.applicationId}`} className="font-semibold text-orange-700 hover:underline">
+                          <Link href={`/pro-admin/applications/${f.applicationId}`} className="font-semibold text-orange-700 hover:underline">
                             {f.candidateName || f.applicationRef || f.applicationId}
                           </Link>
                         ) : (
@@ -1866,6 +2169,97 @@ export function AegisDashboardClient({
             </div>
           </div>
         )}
+        {/* TAB: INCIDENTS & AI AUTO-RESPONDER */}
+        {activeTab === "incidents" && (
+          <AegisIncidentsPanel canManage={canManage} initialIncidentId={deepLinkIncidentId} />
+        )}
+
+        {/* TAB: NOTIFICATION SETTINGS & EMAIL TEMPLATES */}
+        {activeTab === "notifications" && (
+          <AegisNotificationsAndTemplatesPanel canManage={canManage} />
+        )}
+
+        {/* TAB: AI DEFENSE (6 Luna / gpt-6-luna) */}
+        {activeTab === "ai_defense" && (
+          <div className="p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Autonomous Threat Reasoning &amp; Response Log ({aiDefense?.providerModelId || "gpt-6-luna"})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Every suspicious threat analyzed by 6 Luna with confidence score, rationale, and immediate containment status.
+                </p>
+              </div>
+              <Link
+                href="/pro-admin/settings"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-orange-400 hover:text-orange-700"
+              >
+                Configure 6 Luna in Settings →
+              </Link>
+            </div>
+
+            {!aiDefense || aiDefense.items.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-xs text-slate-600">
+                <BrainCircuit className="mx-auto h-7 w-7 text-slate-400 mb-2" />
+                <p className="font-semibold text-slate-800">
+                  6 Luna AI Defense is armed and standing by.
+                </p>
+                <p className="mt-1">
+                  Suspicious threats (medium/high/critical) are automatically analyzed and contained here, or click the sparkle icon on any Threat Event to run an on-demand assessment.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {aiDefense.items.map((d) => (
+                  <article
+                    key={d.id}
+                    className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5 hover:border-slate-300 transition-colors"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${severityPill(d.severity)}`}>
+                          {d.severity}
+                        </span>
+                        <span className="font-bold text-slate-900">{humanEventType(d.threatType)}</span>
+                        <span className="font-mono text-slate-600">{d.ip}</span>
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                          {d.providerModelId}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            d.autoExecuted
+                              ? "bg-emerald-100 text-emerald-900"
+                              : "bg-amber-100 text-amber-900"
+                          }`}
+                        >
+                          {d.actionTaken.replace(/_/g, " ")}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-slate-700">
+                          {d.confidence}% conf
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          {d.latencyMs}ms · {relativeTime(d.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-800">{d.assessment}</p>
+                    <p className="text-xs text-slate-600 leading-relaxed">{d.reasoning}</p>
+                    {Array.isArray(d.immediateStepsJson) && d.immediateStepsJson.length > 0 && (
+                      <ul className="list-disc pl-5 text-[11px] text-slate-600 space-y-0.5">
+                        {d.immediateStepsJson.map((step, i) => (
+                          <li key={i}>{step}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* SECURITY POSTURE DRAWER */}
@@ -2060,7 +2454,11 @@ export function AegisDashboardClient({
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href={`/api/v1/admin/aegis/staff-activity?userId=${encodeURIComponent(staffDrawer.user.id)}&format=csv`}
+                  href={`/api/v1/pro-admin/aegis/staff-activity?userId=${encodeURIComponent(staffDrawer.user.id)}&format=csv`}
+                onClick={e => {
+                  e.preventDefault();
+                  void downloadStaffExport(e.currentTarget.href).catch(err => setBanner({ tone: "err", text: err.message }));
+                }}
                   className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                 >
                   <Download className="h-3.5 w-3.5" /> CSV (Step-Up)

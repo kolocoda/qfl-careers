@@ -19,7 +19,7 @@ export function PublicFooter() {
           <nav aria-label="Company">
             <Link href="/privacy">Privacy &amp; candidate support</Link>
             {corporate && <a href={corporate} target="_blank" rel="noopener noreferrer">About QFL <ArrowUpRight size={16}/></a>}
-            <Link href="/admin">Staff workspace <ArrowUpRight size={16}/></Link>
+            <Link href="/pro-admin">Staff workspace <ArrowUpRight size={16}/></Link>
           </nav>
         </div>
         <div className="footer-line">

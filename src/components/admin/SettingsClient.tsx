@@ -1,5 +1,7 @@
 "use client";
 
+import { staffFetch } from "@/lib/passkey-client";
+
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { UserPlus, Shield, Trash2, Sliders } from "lucide-react";
@@ -16,6 +18,7 @@ interface StaffRow {
   canApproveRubric: boolean;
   allRequisitionsAccess: boolean;
   isActive: boolean;
+  passkeyCreatedAt: string | null;
 }
 
 interface AssignmentRow {
@@ -50,6 +53,7 @@ interface ReqOption {
 
 export function SettingsClient({
   isAdmin,
+  currentUserId,
   staff,
   assignments,
   settings,
@@ -57,6 +61,7 @@ export function SettingsClient({
   requisitions,
 }: {
   isAdmin: boolean;
+  currentUserId: string;
   staff: StaffRow[];
   assignments: AssignmentRow[];
   settings: SettingRow[];
@@ -65,12 +70,12 @@ export function SettingsClient({
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [banner, setBanner] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [banner, setBanner] = useState<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
   // Invite Staff Form
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [handoff, setHandoff] = useState<{ email: string; temporaryPassword: string; invitation?: { status: string; message: string } } | null>(null);
   const [role, setRole] = useState<"admin" | "recruiter" | "hiring_manager" | "reviewer">("reviewer");
   const [canPublish, setCanPublish] = useState(false);
   const [canDecide, setCanDecide] = useState(false);
@@ -96,14 +101,22 @@ export function SettingsClient({
     setBusy(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/v1/admin/ops", {
+      const res = await staffFetch("/api/v1/pro-admin/ops", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message || "Operation failed.");
-      setBanner({ tone: "ok", text: okMsg });
+      if (data.temporaryPassword) {
+        setHandoff({ email: data.email, temporaryPassword: data.temporaryPassword, invitation: data.invitation });
+        if (payload.action === "invite_staff") { setName(""); setEmail(""); }
+      }
+      const status = data.invitation?.status;
+      setBanner({
+        tone: status === "suppressed" || status === "retrying" ? "err" : status === "local" || status === "queued" ? "info" : "ok",
+        text: data.invitation ? `${okMsg} ${data.invitation.message}` : okMsg,
+      });
       router.refresh();
     } catch (e) {
       setBanner({ tone: "err", text: e instanceof Error ? e.message : "Error saving changes." });
@@ -133,11 +146,29 @@ export function SettingsClient({
           className={`rounded-xl border px-4 py-3 text-sm font-medium ${
             banner.tone === "ok"
               ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : banner.tone === "info" ? "border-amber-200 bg-amber-50 text-amber-900"
               : "border-red-200 bg-red-50 text-red-900"
           }`}
         >
           {banner.text}
         </div>
+      )}
+
+      {handoff && (
+        <dialog ref={node => { if (node && !node.open) node.showModal(); }} onClose={() => setHandoff(null)}
+          aria-labelledby="handoff-title" className="m-auto w-[min(92%,450px)] rounded-lg p-6 backdrop:bg-black/55">
+          <h2 id="handoff-title" className="text-xl font-semibold">Temporary password</h2>
+          <p className="my-3 break-all font-medium">{handoff.email}</p>
+          {handoff.invitation && (
+            <p className={`mb-3 rounded p-3 text-sm ${handoff.invitation.status === "sent" ? "bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-900"}`}>
+              {handoff.invitation.message}
+            </p>
+          )}
+          <p className="text-sm text-slate-600">Share this once through a separate, private channel after confirming their identity. It expires in 24 hours. They’ll also need access to their work email.</p>
+          <code className="my-4 block select-all break-all border border-slate-300 bg-slate-50 p-3">{handoff.temporaryPassword}</code>
+          <p className="mb-4 text-sm">You won’t be able to view it again.</p>
+          <button className="min-h-11 w-full rounded-md bg-[#ff651f] font-semibold" onClick={() => setHandoff(null)}>Done</button>
+        </dialog>
       )}
 
       {/* Staff Accounts & Permissions */}
@@ -190,9 +221,17 @@ export function SettingsClient({
                       >
                         {u.isActive ? "Active" : "Disabled"}
                       </span>
+                      <p className="mt-1 text-slate-600">{u.passkeyCreatedAt ? "Passkey set" : "Setup pending"}</p>
                     </td>
                     {isAdmin && (
                       <td className="px-4 py-3 text-right">
+                        {u.isActive && u.id !== currentUserId && (
+                          <button type="button" disabled={busy} className="mr-3 min-h-10 font-semibold underline" onClick={() => {
+                            if (window.confirm(`Have you verified ${u.name}’s identity through a trusted channel? Resetting access signs them out everywhere and removes their passkey and recovery codes.`)) {
+                              void postOps({ action: "reset_staff", userId: u.id, identityVerified: true }, "Access reset for " + u.email);
+                            }
+                          }}>Reset access</button>
+                        )}
                         <button
                           type="button"
                           disabled={busy}
@@ -228,7 +267,6 @@ export function SettingsClient({
                     action: "invite_staff",
                     name,
                     email,
-                    password,
                     role,
                     canPublish,
                     canDecide,
@@ -238,9 +276,6 @@ export function SettingsClient({
                   },
                   `Staff account created for ${email}.`
                 );
-                setName("");
-                setEmail("");
-                setPassword("");
               }}
               className="space-y-3"
             >
@@ -248,6 +283,7 @@ export function SettingsClient({
                 <UserPlus className="h-4 w-4 text-orange-600" aria-hidden="true" />
                 Add Staff Account
               </p>
+              <p className="text-xs text-slate-600">We’ll generate a single-use password and email setup instructions to the new staff member.</p>
               <div className="grid sm:grid-cols-2 gap-2">
                 <input
                   type="text"
@@ -263,15 +299,6 @@ export function SettingsClient({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="staff@quantumforgelabs.com"
-                  className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Temp password (min 8 chars)"
                   className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs"
                 />
                 <select
@@ -501,11 +528,13 @@ export function SettingsClient({
                     </td>
                     {isAdmin && (
                       <td className="px-4 py-3 text-right">
-                        {pr.type === "deletion" && pr.status !== "completed" ? (
+                        {pr.type === "deletion" && pr.status === "verified" && pr.verifiedAt ? (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() =>
+                            onClick={() => {
+                              const target = pr.applicationRef ? `application ${pr.applicationRef}` : "all recruitment records";
+                              if (!window.confirm(`Permanently erase ${target} for ${pr.requesterEmail}? This cannot be undone.`)) return;
                               void postOps(
                                 {
                                   action: "execute_privacy_deletion",
@@ -513,8 +542,8 @@ export function SettingsClient({
                                   reason: "Authorised NDPA 2023 erasure via Admin Settings",
                                 },
                                 "Authorised PII erasure executed and storage purge queued."
-                              )
-                            }
+                              );
+                            }}
                             className="rounded bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700"
                           >
                             Execute Erasure
